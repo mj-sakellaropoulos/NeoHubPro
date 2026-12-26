@@ -1,5 +1,7 @@
 # Device health
 
+See the [Devices protocol guide](Devices.md) for enrollment ranges, device identification, sequence diagrams and worked trouble reports.
+
 Open **Devices** and choose a panel. **Refresh health** reads the trouble summary and affected slots without entering installer programming. Enrollment uses separate installer reads. Even if enrollment fails, the lower table shows system and unmatched reports.
 
 The initial scan runs after partition and zone status. The same interval in **Connections** controls scheduled enrollment and health reads. Zero leaves startup, live notifications and manual refresh available. The scheduled scan defers while busy or armed. Each health scan has a ten-second budget and requests at most 32 distinct categories. A failed or incomplete scan displays a warning. Previous observations for unresolved categories may be stale.

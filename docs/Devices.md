@@ -1,0 +1,148 @@
+# PowerG and Corbus devices
+
+Open **Devices** and select a panel to see enrolled equipment by bus. Enrollment answers “what is assigned here?” Health reports answer “what trouble has the panel reported?” An enrolled device can be offline, and a clean trouble scan does not prove connectivity.
+
+The HS3128 bench had one physical Corbus keypad. The tables describe the ranges and formats NeoHubPro implements. PowerG coverage and the other module families still need hardware validation. All payload examples below are illustrative and contain no enrollment identifiers.
+
+## When reads run
+
+```mermaid
+sequenceDiagram
+    participant N as NeoHubPro
+    participant P as Panel
+    participant H as Home Assistant
+    opt Startup with installer access
+        N->>P: Enter installer configuration
+        loop Each family in batches of up to 29 slots
+            N->>P: 0721 read enrollment range
+            P-->>N: 4721 address, count and records
+        end
+        N->>P: Leave installer configuration
+    end
+    N->>P: Read partition and zone status
+    N->>P: 0800 request for 0822 trouble summary
+    P-->>N: 0822 device classes and trouble codes
+    loop Up to 32 distinct categories
+        N->>P: 0800 request for 0817 affected slots
+        P-->>N: 0817 class, trouble and bitmap
+    end
+    N-->>H: Session device snapshot
+    opt Live trouble change
+        P-->>N: 0823 class, trouble, slot and state
+        N-->>H: Replace session device list
+    end
+```
+
+Startup reads enrollment during installer configuration even when cached labels are reused. **Refresh health** runs only the trouble queries. It works without installer access and cannot discover a newly enrolled module. System and unmatched trouble reports remain visible even without an inventory.
+
+Set the interval in **Connections** per panel. The default is 60 minutes. Zero disables scheduled scans while retaining startup reads, manual health refresh and live updates. The scheduler checks every 15 seconds. It waits for an initialized, idle panel with at least one disarmed partition, no exit delay and all other partitions disarmed or unknown. When both reads are due, it checks health first and rechecks eligibility before entering installer configuration.
+
+## Enrollment reads
+
+Command IDs and byte examples are hexadecimal. Bracketed section addresses, slots and class numbers are decimal. Examples omit the [ITv2 session envelope](TLink-ITv2-Protocol.md) and command sequence.
+
+The installer address is `[section][000][first index]`. The third word selects an enrollment record. The interactive keypad confirmation menu uses a different navigation sequence.
+
+| Request `0721` | Meaning |
+| --- | --- |
+| `22 03 87 00 00 00 01 10` | Corbus `[903][000][001]`, 16 keypad records, 64 data bytes expected |
+| `22 03 24 00 00 00 01 1D` | PowerG `[804][000][001]`, 29 wireless zone records, 232 data bytes expected |
+| `20 03 87 00 00 01 CD` | Corbus `[903][000][461]`, implicit count of one |
+
+The first byte encodes three big-endian address words (`20`) and an optional count byte (`02` flag). The `4721` response must match the address and count, omit the module selector, use index zero and contain exactly `count × record width` data bytes. An all-zero or all-`FF` record is empty. Other records occupy their original positions, including gaps between devices.
+
+The reader stops the affected family on a mismatched or rejected batch and continues with other families. Check inventory warnings before interpreting an absent row. If the scan is interrupted, NeoHubPro retains the previous snapshot with a warning. The enrollment read has a 20-second budget.
+
+### PowerG · section 804 · eight bytes per record
+
+| Enrollment indices | Family | Matching trouble classes |
+| --- | --- | --- |
+| 1–248, capped at the panel zone limit | Wireless zone | 1 |
+| 521–528 | Repeater | 6 |
+| 551–566 | Siren | 3, 35, 36, 40 |
+| 601–632 | Wireless key | 4, 37 |
+| 701–716 | Wireless keypad | 2, 32, 33 |
+
+### Corbus · section 903 · four bytes per record
+
+| Enrollment indices | Family | Matching trouble classes |
+| --- | --- | --- |
+| 1–16 | Keypad | 2, 24, 39 |
+| 101–115 | Zone expander | 18 |
+| 201–216 | Output module | 22 |
+| 301–315 | 8 I/O expander | 17 |
+| 461 and 481 | Two separate single-module ranges | Unresolved |
+| 501–504 | Power supply | 20 |
+| 521–524 | High-current output | 21 |
+| 551–554 | 3 A power supply | 30 |
+| 601–608 | Corbus repeater | 29 |
+
+A family’s slot is `index − first index + 1`. For example, PowerG index 552 is siren slot 2. Corbus index 552 is 3 A power supply slot 2. The section distinguishes the families. Only a wireless zone uses its index as a panel zone number and inherits that zone’s label.
+
+## Device identity and Home Assistant
+
+NeoHubPro derives the family from the address and the device identity from the record bytes. The identifier is `PowerG-` or `Corbus-` followed by the first 24 uppercase hexadecimal characters of SHA-256 over the raw record. Home Assistant scopes this identifier to the panel session.
+
+```mermaid
+flowchart TD
+    R[Enrollment record] --> E{All zero or all FF?}
+    E -->|Yes| S[Skip empty slot]
+    E -->|No| F[Derive bus and family slot from address]
+    F --> I[Compute fingerprint from raw bytes]
+    I --> D{Unique on this bus?}
+    D -->|No| W[Flag duplicate and omit both from export]
+    D -->|Yes| M[Match health by class and slot]
+    M --> A[Export device and diagnostic state]
+```
+
+Changing a label or moving a device preserves the ID only if the record bytes stay identical. A changed byte creates a new fingerprint. Identical records on one bus cannot be distinguished reliably. NeoHubPro flags them and excludes every duplicate from export. The fingerprint is provisional until the serial, model and mutable fields are understood.
+
+The WebSocket full state includes `devices` for each session. A `devices_update` replaces that session’s entire list. Consumers should match by `device_id` rather than array position. Raw enrollment bytes stay out of this export. The local Devices page displays them for comparison, so redact both records and fingerprints from public captures.
+
+## Health messages and reconciliation
+
+`C(x)` means a byte length followed by big-endian value bytes. Other fields below are single bytes unless marked as a bitmap. The two queries use the `0800` request wrapper. Live changes arrive independently.
+
+| ID | Payload | Interpretation |
+| --- | --- | --- |
+| `0822` | Repeated `C(class) count` followed by `count` compact trouble codes | Summary of categories. Ignore trouble code zero. |
+| `0817` | `class trouble` followed in the reply by a slot bitmap | Bit 0 of byte 0 is slot 1. Bit 0 of byte 1 is slot 9. |
+| `0823` | Repeated `C(class) C(trouble) C(slot) state` | 0 restored, 1 active, 2 in memory. Slot zero remains unmatched. |
+
+For example, a hypothetical low-battery report for wireless zones 1 and 9 would decode as follows.
+
+1. Send `08 22 01 00 01 01 00` inside `0800`. This selects the system group and one zero selector. The HS3128 rejected an empty summary request.
+2. An `0822` body of `01 01 01 01 03` means class 1, one trouble code, low battery (3).
+3. Request `08 17 01 03` inside `0800`. An `0817` body of `01 03 01 01` sets the first bit of each of two bitmap bytes. Match each slot only if that wireless zone is enrolled.
+4. A live `0823` body of `01 01 01 03 01 09 00` restores slot 9. If it arrives during the scan, it takes precedence over the bitmap for that condition and slot.
+
+A scan has ten seconds to resolve up to 32 distinct categories. Detail selectors must fit in one byte each. A missing reply, mismatched category or bitmap with no set bits leaves the reported category unresolved. A summary refresh can reconcile active observations without assigning a fictitious restore time. Explicit restores and memory reports remain visible during the session.
+
+### Interpreting diagnostics
+
+| Exported condition | Active trouble codes, decimal |
+| --- | --- |
+| Trouble | Any confirmed active code matched to this device |
+| Tamper | 1 or 129 |
+| Low battery | 3, 134 or 156 |
+| Supervision loss | 128 |
+
+A confirmed active condition yields **true**. Its absence yields **false** only when inventory and health are complete for that device. Otherwise the value is **unknown**. A previous observation can become stale after a failed scan. Restored and memory states do not count as active.
+
+Class 2 is a generic keypad report. If both buses have keypad slot 1, an active class 2 report for slot 1 cannot identify which keypad is affected. NeoHubPro leaves the report unmatched and marks both keypads incomplete. It also requires a complete inventory before resolving generic keypad reports. Use the unmatched reports table to investigate these cases.
+
+## Remaining protocol questions
+
+**Devices → Diagnostics** supports manual probes. The following layouts describe the decoder’s expectations. None of these messages currently supplies automatic per-device telemetry.
+
+| ID | Candidate fields | What remains unknown |
+| --- | --- | --- |
+| `0842` | `C(class) C(measurement) factor C(count)` followed by compact value pairs | Valid selector combinations, whether either value is a slot, pair ordering, scale, signedness and units. Trouble class numbers may not apply here. |
+| `0243` | `type status format C(strength)` | Which radio or communicator is measured, what triggers a notification and how to convert units. No slot is explicit. |
+| `0816` | `bus state` | Bus numbering, state meanings and fault coverage. No individual module address is present. |
+
+A low-battery warning gives no percentage. A supervision loss indicates a reported problem, while the absence of one provides no continuous online check. An acknowledgement alone supplies no measurement.
+
+The most useful next captures would pair a known physical device with its enrollment record before and after a slot move and a settings change. Compare two devices of the same model to isolate stable fields. For measurements, record one known change at a time and compare the selector, timestamp, raw reply and an independent reading. Keep the identifying data private.
+
+[Health and diagnostic controls](Device-health.md) · [Devices screenshots](../SCREENSHOTS.md#device-health) · [Inventory reader](../NeoHub/NeoHub/Services/DeviceInventory.cs) · [Class matching](../NeoHub/NeoHub/Services/DeviceTroubleLabels.cs) · [Health reconciliation](../NeoHub/NeoHub/Services/DeviceHealth.cs) · [Device export](../NeoHub/NeoHub/Services/DeviceChannel.cs)

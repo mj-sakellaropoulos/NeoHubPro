@@ -63,6 +63,7 @@ Each guide includes message layouts and sequence diagrams for the HS3128 impleme
 
 - [Virtual keypad](docs/VirtualKeypad.md) covers the shared display, keypresses, banners, buzzer and Home Assistant card.
 - [Virtual zones](docs/VirtualZones.md) explains slot assignments, status flags and readback.
+- [Devices](docs/Devices.md) covers PowerG and Corbus enrollment, device identity, trouble reports and open protocol questions.
 - [Programmable outputs](docs/PGM.md) maps physical slots to partition commands and state reports.
 - [Event buffer](docs/EventBuffer.md) covers live events and historical reads across a ring buffer wrap.
 
