@@ -1,4 +1,4 @@
-﻿using DSC.TLink.ITv2.Messages;
+using DSC.TLink.ITv2.Messages;
 
 namespace DSC.TLink.ITv2.MediatR;
 
@@ -9,6 +9,7 @@ namespace DSC.TLink.ITv2.MediatR;
 /// </summary>
 public record SessionResponse
 {
+    public byte? PanelResponseCode { get; init; }
     public bool Success { get; init; }
     public IMessageData? MessageData { get; init; }
     public TLinkErrorCode? ErrorCode { get; init; }

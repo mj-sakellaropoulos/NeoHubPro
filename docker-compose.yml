@@ -2,11 +2,11 @@ version: '3.8'
 
 services:
   neohub:
-    image: ghcr.io/brianhumlicek/neohub:latest
+    build: .
+    image: neohubpro:local
     container_name: neohub
     ports:
-      - "8080:5181"
-      - "8443:8181"
+      - "8080:8080"
       - "3072:3072"
     environment:
       - ASPNETCORE_ENVIRONMENT=Production

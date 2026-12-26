@@ -23,7 +23,7 @@ namespace DSC.TLink.DLSProNet
 		public byte SoftwareVersion { get; protected set; }
 		public byte SoftwareRevision { get; protected set; }
 		public ushort LanguageID { get; protected set; }
-		public byte[] DeviceID { get; protected set; }
+		public byte[] DeviceID { get; protected set; } = [];
 		//Status byte 0
 		public bool CallbackEnabled { get; protected set; }
 		public bool EventBuffer75PercentFull { get; protected set; }
@@ -60,10 +60,10 @@ namespace DSC.TLink.DLSProNet
 		public byte ApprovalID { get; protected set; }
 		public byte CustomerID { get; protected set; }
 		public ushort SequenceNumber { get; protected set; }
-		public List<bool> ServiceRequest { get; protected set; }
+		public List<bool> ServiceRequest { get; protected set; } = [];
 		public byte TestVersion { get; protected set; }
 		public byte TestRevision { get; protected set; }
-		public byte[] KeyID { get; protected set; }
-		public byte[] CommunicatorVersion { get; protected set; }
+		public byte[] KeyID { get; protected set; } = [];
+		public byte[] CommunicatorVersion { get; protected set; } = [];
 	}
 }

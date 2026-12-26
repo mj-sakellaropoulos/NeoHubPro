@@ -84,7 +84,9 @@ public class ConnectionSettingsProvider : IConnectionSettingsProvider
             DefaultAccessCode = existing.DefaultAccessCode,
             InstallerCode = existing.InstallerCode,
             MasterCode = existing.MasterCode,
-            MaxZones = existing.MaxZones
+            MaxZones = existing.MaxZones,
+            AutoStartKeypad = existing.AutoStartKeypad,
+            DevicePollMinutes = existing.DevicePollMinutes
         };
     }
 

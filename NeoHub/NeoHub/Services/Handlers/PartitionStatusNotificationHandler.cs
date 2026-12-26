@@ -39,10 +39,11 @@ namespace NeoHub.Services.Handlers
             partition.IsReady = msg.Status is PartitionReadyStatusEnum.ReadyToArm 
                                             or PartitionReadyStatusEnum.ReadyToForceArm;
 
-            // Any ready-status notification means the partition is disarmed.
-            // This clears stale armed/arming state if the panel cancelled arming
-            // (e.g., door opened during exit delay).
-            partition.Status = PartitionStatus.Disarmed;
+            // Readiness alone cannot clear a confirmed alarm.
+            if (partition.Status == PartitionStatus.Triggered || partition.IsArmed || partition.Status == PartitionStatus.Pending)
+                _service.GetSession(sessionId)?.RequestAlarmCheck();
+            else
+                partition.Status = PartitionStatus.Disarmed;
             partition.ExitDelayActive = false;
             partition.ExitDelayStartedAt = null;
             partition.ExitDelayDurationSeconds = 0;

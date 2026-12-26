@@ -66,11 +66,15 @@ internal class TLinkTransport : ITLinkTransport
             }
 
             var buffer = readResult.Buffer;
+            var examined = buffer.End;
 
             try
             {
                 if (TryExtractPacket(ref buffer, out var rawPacket))
                 {
+                    // Only the extracted frame was examined. Marking the entire read
+                    // examined can strand a second complete frame until more TCP data arrives.
+                    examined = buffer.Start;
                     _logger.LogTrace("Recv {Packet}", new HexBytes(rawPacket.ToArray()));
 
                     var transformResult = TransformInbound(rawPacket);
@@ -96,7 +100,7 @@ internal class TLinkTransport : ITLinkTransport
             }
             finally
             {
-                reader.AdvanceTo(buffer.Start, buffer.End);
+                reader.AdvanceTo(buffer.Start, examined);
             }
 
             if (readResult.IsCompleted)

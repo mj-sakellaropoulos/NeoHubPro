@@ -62,6 +62,7 @@ public class PanelConfigurationService : IPanelConfigurationService
 
         foreach (var section in config.AllSections)
         {
+            ct.ThrowIfCancellationRequested();
             if (!section.IsSupported) continue;
 
             try
@@ -71,14 +72,81 @@ public class PanelConfigurationService : IPanelConfigurationService
             }
             catch (Exception ex)
             {
+                ct.ThrowIfCancellationRequested();
                 _logger.LogError(ex, "Failed to read {Section}", section.DisplayName);
             }
         }
 
+        ct.ThrowIfCancellationRequested();
+        if (_panelState.GetSession(sessionId) != session) return;
+
+        // Assignments are session-local. Revalidate them in the existing installer
+        // session on every configuration read.
+        try
+        {
+            await ReadVirtualMappingsAsync(session, send, ct);
+        }
+        catch (Exception ex)
+        {
+            ct.ThrowIfCancellationRequested();
+            _logger.LogWarning("Virtual zone discovery interrupted ({Reason}). Use Read mappings to retry.",
+                ex.GetType().Name);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        if (_panelState.GetSession(sessionId) != session) return;
+        await PgmState.DiscoverAsync(session, send, _logger, ct);
+        await DeviceInventory.ReadAsync(session, send, _logger, ct);
+        ct.ThrowIfCancellationRequested();
+        if (_panelState.GetSession(sessionId) != session) return;
         config.LastReadAt = DateTime.UtcNow;
 
         _panelState.UpdateSession(sessionId, s => s.Configuration = config);
         _logger.LogInformation("Panel configuration read complete");
+    }
+
+    private async Task ReadVirtualMappingsAsync(Models.SessionState session, SendSectionRead send, CancellationToken ct)
+    {
+        const byte slots = 32;
+        var reply = await send(new SectionRead { SectionAddress = [560, 1], Count = slots }, ct);
+        ct.ThrowIfCancellationRequested();
+        if (_panelState.GetSession(session.SessionId) != session) return;
+        if (reply is { Module: null, Index: 0, Count: slots, SectionAddress: [560, 1] }
+            && reply.SectionData.Length is 32 or 64)
+        {
+            int width = reply.SectionData.Length / slots;
+            var mappings = new int[slots];
+            for (int i = 0; i < slots; i++)
+            {
+                int offset = i * width;
+                mappings[i] = width == 1 ? reply.SectionData[offset]
+                    : (reply.SectionData[offset] << 8) | reply.SectionData[offset + 1];
+            }
+            if (mappings.All(zone => zone <= Math.Min(session.MaxZones, 255)))
+            {
+                for (int i = 0; i < slots; i++) session.VirtualZones.Assign(i + 1, mappings[i]);
+                _logger.LogInformation("Read [560] virtual zone mappings in one request ({Count} assigned)",
+                    mappings.Count(zone => zone != 0));
+                return;
+            }
+        }
+
+        // Some panels only accept one subsection per request. Stop at the
+        // first unsupported slot, but never stop merely because a slot is empty.
+        for (ushort slot = 1; slot <= slots; slot++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_panelState.GetSession(session.SessionId) != session) return;
+            var single = await send(new SectionRead { SectionAddress = [560, slot] }, ct);
+            if (single == null)
+            {
+                _logger.LogWarning("Virtual zone mapping read stopped at [560][{Slot}]", slot);
+                return;
+            }
+            session.VirtualZones.Assign(slot, PanelControlsService.DecodeMapping(single, slot, session.MaxZones));
+        }
+        _logger.LogInformation("Read [560] virtual zone mappings individually ({Count} assigned)",
+            session.VirtualZones.Active().Length);
     }
 
     private SendSectionRead CreateSendDelegate(string sessionId) =>
@@ -126,7 +194,9 @@ public class PanelConfigurationService : IPanelConfigurationService
         }
         finally
         {
-            await ExitConfigModeAsync(sessionId, ct);
+            using var exitTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            if (_panelState.GetSession(sessionId) == session)
+                await ExitConfigModeAsync(sessionId, exitTimeout.Token);
         }
     }
 

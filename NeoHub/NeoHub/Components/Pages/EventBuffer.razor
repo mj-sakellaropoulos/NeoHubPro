@@ -1,0 +1,303 @@
+@using NeoHub.Services.Settings
+@using Microsoft.Extensions.Options
+@inject IOptionsMonitor<PanelConnectionsSettings> Connections
+@page "/event-buffer"
+@using NeoHub.Services
+@using NeoHub.Services.Models
+@using DSC.TLink.ITv2.MediatR
+@using DSC.TLink.ITv2.Messages
+@inject IPanelStateService Panels
+@inject ISessionMonitor Monitor
+@inject MediatR.IMediator Mediator
+@implements IDisposable
+
+<PageTitle>Event Buffer · NeoHubPro</PageTitle>
+<MudContainer MaxWidth="MaxWidth.Large" Class="mt-4">
+    <MudStack Spacing="3">
+        <MudGrid Spacing="2">
+            <MudItem xs="12" sm="7">
+                <MudText Typo="Typo.h5">Event Buffer</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">Read stored panel events on demand. No background downloads.</MudText>
+            </MudItem>
+            <MudItem xs="12" sm="5">
+                <MudSelect T="string" Label="Integration number" Value="@selected" ValueChanged="SelectPanel" Disabled="@(busy || dlsBusy || integrations.Length == 0)"
+                           Variant="Variant.Outlined" Margin="Margin.Dense" Placeholder="No saved connections">
+                    @foreach (var id in integrations)
+                    {
+                        <MudSelectItem Value="@id">@id</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+        <DlsHistory @key="selected" Integration="@selected" IntegrationBusy="@busy" BusyChanged="@(value => dlsBusy = value)" />
+        @if (panel != null)
+        {
+            <LivePanelEvents @key="panel" Panel="panel" />
+        }
+        <MudExpansionPanels>
+        <MudExpansionPanel Text="ITv2 history commands">
+        <MudStack Spacing="3">
+        @if (!Ready)
+        {
+            <MudAlert Severity="Severity.Info">@(panel == null ? "Waiting for a panel connection." : "Waiting for panel initialization.")</MudAlert>
+        }
+        <MudGrid Spacing="3">
+            <MudItem xs="12" md="6">
+                <MudPaper Outlined="true" Class="pa-4" Style="height:100%">
+                    <MudStack Spacing="2">
+                        <MudText Typo="Typo.h6">Buffer information</MudText>
+                        <MudText Typo="Typo.caption">0x0100 → 0x4100</MudText>
+                        <MudNumericField T="int" Label="Buffer ID" @bind-Value="bufferId" Min="0" Max="255" Disabled="busy"
+                                         Variant="Variant.Outlined" Margin="Margin.Dense" />
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!Ready || busy || dlsBusy)"
+                                   StartIcon="@Icons.Material.Filled.Info" OnClick="() => Read(Query.Info)">Read buffer info</MudButton>
+                        @if (summary is { } s)
+                        {
+                            <MudText Typo="Typo.subtitle2">Buffer @s.BufferId · @s.PercentFull% full</MudText>
+                            <MudProgressLinear Value="@s.PercentFull" Color="Color.Primary" Rounded="true" />
+                            <MudSimpleTable Dense="true" Elevation="0">
+                                <tbody>
+                                    <tr><td>Oldest event</td><td>@s.Oldest</td></tr>
+                                    <tr><td>Latest event</td><td>@s.Latest</td></tr>
+                                    <tr><td>Extended data length</td><td>@s.ExtendedLength bytes</td></tr>
+                                </tbody>
+                            </MudSimpleTable>
+                        }
+                        @if (infoBytes != null)
+                        {
+                            <MudText Typo="Typo.caption">0x4100 payload · requested buffer @requestedBuffer</MudText>
+                            <code style="overflow-wrap:anywhere">@Hex(infoBytes)</code>
+                        }
+                    </MudStack>
+                </MudPaper>
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudPaper Outlined="true" Class="pa-4" Style="height:100%">
+                    <MudStack Spacing="2">
+                        <MudText Typo="Typo.h6">Single event</MudText>
+                        <MudText Typo="Typo.caption">0x0102 → 0x4102</MudText>
+                        <MudNumericField T="int" Label="Event index" @bind-Value="index" Min="0" Max="255" Disabled="busy"
+                                         Variant="Variant.Outlined" Margin="Margin.Dense" />
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!Ready || busy || dlsBusy)"
+                                   StartIcon="@Icons.Material.Filled.History" OnClick="() => Read(Query.Single)">Read event</MudButton>
+                        <MudText Typo="Typo.body2">This command takes only an index (0–255). The panel returns the buffer ID and event number.</MudText>
+                        @if (eventBytes != null)
+                        {
+                            <MudText Typo="Typo.caption">0x4102 payload · requested index @requestedIndex</MudText>
+                            <code style="overflow-wrap:anywhere">@Hex(eventBytes)</code>
+                        }
+                    </MudStack>
+                </MudPaper>
+            </MudItem>
+        </MudGrid>
+        <MudPaper Outlined="true" Class="pa-4">
+            <MudText Typo="Typo.h6">Read history</MudText>
+            <MudText Typo="Typo.body2" Class="mb-3">Start with a small count. Both methods return 0x4101. Dates and times use the panel clock.</MudText>
+            <MudGrid Spacing="2">
+                <MudItem xs="6" sm="3">
+                    <MudNumericField T="int" Label="History buffer ID" Min="0" Max="255" @bind-Value="rangeBuffer" Disabled="busy" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                </MudItem>
+                <MudItem xs="6" sm="3">
+                    <MudNumericField T="int" Label="Event count" Min="1" Max="100" @bind-Value="count" Disabled="busy" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                </MudItem>
+                <MudItem xs="12" sm="3">
+                    <MudNumericField T="int" Label="Starting event number" Min="0" Max="65535" @bind-Value="firstNumber" Disabled="busy" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                </MudItem>
+                <MudItem xs="12" sm="3" Class="d-flex align-center">
+                    <MudButton FullWidth="true" Color="Color.Primary" Variant="Variant.Filled" Disabled="@(!Ready || busy || dlsBusy)" OnClick="() => Read(Query.Number)">By number · 0x0101</MudButton>
+                </MudItem>
+                <MudItem xs="12" sm="5">
+                    <MudDatePicker Label="Panel date" @bind-Date="startDate" DateFormat="yyyy-MM-dd" Editable="true" Disabled="busy" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudTimePicker Label="Panel time" @bind-Time="startTime" Editable="true" Disabled="busy" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                </MudItem>
+                <MudItem xs="12" sm="3" Class="d-flex align-center">
+                    <MudButton FullWidth="true" Color="Color.Primary" Variant="Variant.Filled" Disabled="@(!Ready || busy || dlsBusy || startDate == null || startTime == null)" OnClick="() => Read(Query.Time)">By time · 0x0106</MudButton>
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+        @if (busy)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        @if (notice != null)
+        {
+            <MudAlert Severity="Severity.Warning">@notice</MudAlert>
+        }
+        @if (range != null)
+        {
+            <EventRangeResults Response="range" Source="@rangeSource" />
+        }
+        <MudPaper Outlined="true" Class="pa-4">
+            <MudText Typo="Typo.h6">Single events read on this page</MudText>
+            @if (events.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="mt-2">Select an index and choose Read event to inspect a record.</MudText>
+            }
+            else
+            {
+                <div style="overflow-x:auto">
+                    <MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Elevation="0" Style="max-height:45vh">
+                        <thead><tr><th>Index</th><th>Buffer</th><th>Event number</th><th>Panel time</th><th>Area</th><th>Event</th><th>Event code</th><th>Extra bytes</th></tr></thead>
+                        <tbody>
+                            @foreach (var (slot, entry) in events)
+                            {
+                                <tr>
+                                    <td>@slot</td><td>@entry.BufferId</td><td>@entry.Number</td>
+                                    <td>@(entry.PanelTime?.ToString("yyyy-MM-dd HH:mm:ss") ?? "Unknown")</td>
+                                    <td>@eventLabels.Area(entry.Partition)</td><td>@eventLabels.Describe(entry.Code)</td><td>@($"0x{entry.Code:X6}")</td>
+                                    <td>@(entry.Extra.Length == 0 ? "—" : Hex(entry.Extra))</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                </div>
+            }
+        </MudPaper>
+        </MudStack>
+        </MudExpansionPanel>
+        </MudExpansionPanels>
+    </MudStack>
+</MudContainer>
+
+@code {
+    private IReadOnlyDictionary<string,SessionState> sessions = new Dictionary<string,SessionState>();
+    private SessionState? panel;
+    private string selected = "";
+    private string[] integrations = [];
+    private bool dlsBusy;
+    private IDisposable? optionsChanged;
+    private NeoEventLabels eventLabels = new();
+    private enum Query { Info, Single, Number, Time }
+    private int rangeBuffer = 1, count = 1, firstNumber = 1;
+    private DateTime? startDate;
+    private TimeSpan? startTime = TimeSpan.Zero;
+    private EventRangeResponse? range;
+    private string rangeSource = "";
+    private int bufferId, index, requestedBuffer, requestedIndex;
+    private bool busy, disposed;
+    private string? notice;
+    private BufferSummary? summary;
+    private byte[]? infoBytes, eventBytes;
+    private readonly List<(int Index, BufferedEvent Entry)> events = [];
+    private readonly CancellationTokenSource lifetime = new();
+    private bool Ready => panel is { IsInitialized: true, ConnectionPhase: ConnectionPhase.Connected };
+    private static string Hex(byte[] data) => data.Length == 0 ? "(empty)" : BitConverter.ToString(data).Replace('-', ' ');
+
+    protected override void OnInitialized()
+    {
+        Panels.SessionStateChanged += Changed;
+        Monitor.SessionsChanged += Refresh;
+        optionsChanged = Connections.OnChange((_, _) => Refresh());
+        Sync();
+    }
+
+    private void Changed(object? sender, SessionStateChangedEventArgs args) => Refresh();
+    private void Refresh() => _ = InvokeAsync(() =>
+    {
+        if (disposed) return;
+        Sync();
+        StateHasChanged();
+    });
+
+    private void Sync()
+    {
+        sessions = Panels.GetAllSessions();
+        integrations = sessions.Keys.Concat(Connections.CurrentValue.Connections.Select(c => c.SessionId))
+            .Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var match = integrations.FirstOrDefault(id => id.Equals(selected,StringComparison.OrdinalIgnoreCase));
+        SelectPanel(match ?? (dlsBusy ? selected : integrations.FirstOrDefault() ?? ""));
+    }
+
+    private void SelectPanel(string id)
+    {
+        selected = id;
+        var next = sessions.GetValueOrDefault(id);
+        if (ReferenceEquals(next, panel)) return;
+        panel = next;
+        events.Clear();
+        range = null;
+        startDate = next?.PanelDateTimeNow?.Date ?? DateTime.Today;
+        startTime = TimeSpan.Zero;
+        infoBytes = eventBytes = null;
+        summary = null;
+        notice = null;
+        bufferId = index = 0;
+    }
+
+    private async Task Read(Query query)
+    {
+        bool info = query == Query.Info;
+        bool bulk = query is Query.Number or Query.Time;
+        var current = panel;
+        if (current == null || !Ready || busy || dlsBusy || disposed) return;
+        int selector = bulk ? rangeBuffer : info ? bufferId : index;
+        if (bulk && (count is < 1 or > 100 || firstNumber is < 0 or > 65535))
+        { notice = "Choose 1–100 events and a starting number between 0 and 65535."; return; }
+        if (query == Query.Time && (startDate is not { Year: >= 2000 and <= 2063 } || startTime == null))
+        { notice = "Choose a panel date from 2000 through 2063 and a time."; return; }
+        if (selector is < 0 or > 255) { notice = "Enter a value from 0 through 255."; return; }
+        if (!current.ConfigLock.Wait(0)) { notice = "Panel busy. Try again after the current operation."; return; }
+        busy = true;
+        notice = null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(bulk ? 30 : 12));
+        try
+        {
+            if (current.IsInProgrammingMode) { notice = "Exit programming mode before reading events."; return; }
+            if (bulk) { range = null; rangeSource = query == Query.Number ? "0x0101" : "0x0106"; }
+            else if (info) { summary = null; infoBytes = null; requestedBuffer = selector; }
+            else { eventBytes = null; requestedIndex = selector; }
+            CommandMessageBase request = query switch
+            {
+                Query.Info => new EventBufferInfoRequest { BufferId = (byte)selector },
+                Query.Single => new SingleEventRequest { EventIndex = (byte)selector },
+                Query.Number => new EventsByNumber { BufferId = (byte)selector, EventNumber = (ushort)firstNumber, Count = (ushort)count },
+                Query.Time => new EventsByTime { BufferId = (byte)selector, PanelTime = startDate!.Value.Date + startTime!.Value, Count = (ushort)count },
+                _ => throw new InvalidOperationException()
+            };
+            var result = await Mediator.Send(new SessionCommand { SessionID = current.SessionId, MessageData = request }, timeout.Token);
+            if (disposed || panel != current || Panels.GetSession(current.SessionId) != current) return;
+            if (timeout.IsCancellationRequested && result.MessageData is not EventRangeResponse) { notice = "The panel did not respond before the timeout."; return; }
+            if (!result.Success) { notice = result.ErrorMessage ?? "Read rejected by panel."; return; }
+            if (bulk && result.MessageData is EventRangeResponse history)
+            {
+                range = history;
+                var last = EventRangeResponse.Decode(history.Continuations.LastOrDefault() ?? history.Data);
+                if (last?.Last != true) notice = "No final packet received. The history response may be incomplete.";
+                else if (last.BufferId != selector) notice = "The returned buffer differs from the requested ID.";
+            }
+            else if (info && result.MessageData is EventBufferInfoResponse status)
+            {
+                infoBytes = status.Data;
+                summary = status.Decode();
+                if (summary == null) notice = "Unexpected 0x4100 layout. The raw payload is shown above.";
+                else if (summary.BufferId != selector) notice = "The returned buffer ID differs from the requested ID.";
+            }
+            else if (!info && result.MessageData is SingleEventResponse record)
+            {
+                eventBytes = record.Data;
+                var entry = record.Decode();
+                if (entry == null) { notice = "Unexpected 0x4102 layout. The raw payload is shown above."; return; }
+                if (entry.PanelTime == null) notice = "The event timestamp could not be decoded. Check the raw payload.";
+                eventLabels = NeoEventLabels.Capture(current);
+                events.RemoveAll(row => row.Entry.BufferId == entry.BufferId && row.Entry.Number == entry.Number);
+                events.Insert(0, (selector, entry));
+            }
+            else notice = $"Received {result.MessageData?.GetType().Name ?? "no data"} instead of the expected event buffer response.";
+        }
+        catch (OperationCanceledException) { if (!disposed) notice = "Event buffer read cancelled or timed out."; }
+        finally { current.ConfigLock.Release(); busy = false; }
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Panels.SessionStateChanged -= Changed;
+        Monitor.SessionsChanged -= Refresh;
+        optionsChanged?.Dispose();
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

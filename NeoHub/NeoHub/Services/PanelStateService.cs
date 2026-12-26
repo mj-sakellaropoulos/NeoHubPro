@@ -8,6 +8,8 @@ namespace NeoHub.Services
         private readonly ConcurrentDictionary<string, SessionState> _sessions = new();
         private readonly ILogger<PanelStateService> _logger;
 
+        public event Action<string>? PgmsChanged;
+        public event Action<string>? VirtualZonesChanged;
         public event EventHandler<SessionStateChangedEventArgs>? SessionStateChanged;
         public event EventHandler<PartitionStateChangedEventArgs>? PartitionStateChanged;
         public event EventHandler<ZoneStateChangedEventArgs>? ZoneStateChanged;
@@ -32,7 +34,19 @@ namespace NeoHub.Services
 
         private SessionState GetOrCreateSession(string sessionId)
         {
-            return _sessions.GetOrAdd(sessionId, id => new SessionState { SessionId = id });
+            return _sessions.GetOrAdd(sessionId, id =>
+            {
+                var session = new SessionState { SessionId = id };
+                session.Pgms.Changed += () =>
+                {
+                    if (GetSession(id) == session) PgmsChanged?.Invoke(id);
+                };
+                session.VirtualZones.Changed += () =>
+                {
+                    if (GetSession(id) == session) VirtualZonesChanged?.Invoke(id);
+                };
+                return session;
+            });
         }
 
         public void UpdateSession(string sessionId, Action<SessionState> update)
@@ -53,8 +67,11 @@ namespace NeoHub.Services
 
         public void RemoveSession(string sessionId)
         {
-            if (_sessions.TryRemove(sessionId, out _))
+            if (_sessions.TryRemove(sessionId, out var removed))
+            {
+                removed.Disconnected.Cancel();
                 _logger.LogInformation("Removed session state for {Session}", sessionId);
+            }
         }
 
         #endregion

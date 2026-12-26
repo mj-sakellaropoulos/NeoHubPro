@@ -15,7 +15,7 @@ namespace NeoHub.Services
         private readonly ILogger<PanelUserService> _logger;
 
         /// <summary>
-        /// Conservative max ITv2 message payload in bytes.
+        /// Original logical reply budget. Transport reassembles 0x0622 fragments.
         /// </summary>
         private const int MaxPayloadBytes = 255;
 
@@ -403,8 +403,11 @@ namespace NeoHub.Services
         /// <summary>
         /// Calculates how many records fit in a single response message.
         /// </summary>
-        private static int MaxRecordsPerBatch(int bytesPerRecord, int headerOverhead = BatchHeaderOverhead)
+        internal static int MaxRecordsPerBatch(int bytesPerRecord, int headerOverhead = BatchHeaderOverhead)
             => Math.Max(1, (MaxPayloadBytes - headerOverhead) / Math.Max(1, bytesPerRecord));
+
+        // The HS3128 rejects 250 assignments even though it reassembles 250 attributes.
+        internal static int AssignmentBatchSize(int width) => Math.Min(96, MaxRecordsPerBatch(width));
 
         // ── Batched user reading ─────────────────────────────────────────
 
@@ -435,7 +438,7 @@ namespace NeoHub.Services
             UpdateProgress(sessionId, "Reading partition assignments…");
             var parts = await ReadBatchedAsync<AccessCodePartitionAssignmentReadResponse, List<byte>>(
                 sessionId, maxUsers,
-                MaxRecordsPerBatch(bytesPerRecord: partitionWidth),
+                AssignmentBatchSize(partitionWidth),
                 (start, count) => new AccessCodePartitionAssignmentReadRequest { AccessCodeStart = start, AccessCodeCount = count },
                 r => r.PartitionAssignments,
                 ct);
@@ -516,7 +519,19 @@ namespace NeoHub.Services
             for (int start = 1; start <= totalUsers; start += batchSize)
             {
                 int count = Math.Min(batchSize, totalUsers - start + 1);
-                var response = await SendRequestAsync<TResp>(sessionId, createRequest(start, count), ct);
+                _logger.LogInformation("Reading {Type} slots {Start}–{End} of {Total}",
+                    typeof(TResp).Name, start, start + count - 1, totalUsers);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                TResp? response;
+                try
+                {
+                    response = await SendRequestAsync<TResp>(sessionId, createRequest(start, count), timeout.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"Timed out reading {typeof(TResp).Name} slots {start}–{start + count - 1}.");
+                }
                 if (response == null)
                 {
                     _logger.LogWarning("Batch {Type} failed for range {Start}–{End}",
@@ -525,7 +540,9 @@ namespace NeoHub.Services
                 }
 
                 var items = extractItems(response);
-                for (int i = 0; i < items.Length && start + i <= totalUsers; i++)
+                if (items.Length != count)
+                    throw new InvalidDataException($"Expected {count} {typeof(TResp).Name} records at slot {start}, received {items.Length}.");
+                for (int i = 0; i < count; i++)
                     result[start + i] = items[i];
             }
 

@@ -1,0 +1,437 @@
+@page "/keypad"
+@using NeoHub.Services
+@using NeoHub.Services.Models
+@using DSC.TLink.ITv2.MediatR
+@using DSC.TLink.ITv2.Messages
+@inject IPanelStateService Panels
+@inject MediatR.IMediator Mediator
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>Virtual Keypad · NeoHubPro</PageTitle>
+<section class="monitor @(Embedded ? "embedded" : "")">
+    @if (Embedded)
+    {
+        <div class="card-tools">
+            <span role="status" title="@id">
+                <strong>P@(partition) · K@(number)</strong>
+                @(frame.Selected ? mode == 2 ? "Emulator" : "Monitor" : Status)
+            </span>
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="@(frame.Selected ? Color.Error : Color.Primary)"
+                       Disabled="@(!Ready || busy || frame.Pending)" OnClick="Toggle"
+                       title="Start or stop the shared keypad session">
+                @(busy || frame.Pending ? "Waiting…" : frame.Selected ? "Stop" : "Start")
+            </MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                       Disabled="@(!Ready || !frame.CanType)" OnClick="ToggleKeys">
+                @(Unlocked ? "Lock keys" : "Enable keys")
+            </MudButton>
+        </div>
+    }
+    else
+    {
+    <h1>Virtual Keypad</h1>
+    <p>The display is shared across connected clients. Key entry is enabled separately in each tab.</p>
+    <MudGrid Spacing="2" Class="mb-4">
+        <MudItem xs="12" sm="4">
+            <MudSelect T="string" Label="Panel" Placeholder="No panels connected" @bind-Value="id" @bind-Value:after="SelectPanel" Disabled="@(sessions.Count == 0 || busy)" Margin="Margin.Dense" Variant="Variant.Outlined">
+                @foreach (var key in sessions.Keys) { <MudSelectItem Value="@key">@key</MudSelectItem> }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="12" sm="3">
+            <MudSelect T="int" Label="Partition" @bind-Value="partition" Disabled="@(session == null || frame.Selected || busy)" Margin="Margin.Dense" Variant="Variant.Outlined">
+                @foreach (var n in Enumerable.Range(1, Math.Clamp(session?.MaxPartitions ?? 1, 1, 255)))
+                {
+                    <MudSelectItem Value="@n">@(Panels.GetPartition(id, (byte)n)?.DisplayName ?? $"Partition {n}")</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" sm="3">
+            <MudSelect T="byte" Label="Panel mode" @bind-Value="mode" Disabled="@(frame.Selected || busy)" Margin="Margin.Dense" Variant="Variant.Outlined" ToStringFunc="@(v => v == 2 ? "Emulator" : "Monitor")">
+                <MudSelectItem Value="@((byte)1)">Monitor</MudSelectItem>
+                <MudSelectItem Value="@((byte)2)">Emulator</MudSelectItem>
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" sm="2">
+            <MudNumericField T="int" Label="Keypad ID" Min="1" Max="255" @bind-Value="number" Disabled="@(session == null || frame.Selected || busy)" Margin="Margin.Dense" Variant="Variant.Outlined" />
+        </MudItem>
+    </MudGrid>
+    }
+    @if (notice != null || frame.Error != null) { <MudAlert Severity="Severity.Warning">@(notice ?? frame.Error)</MudAlert> }
+    @if (!Embedded)
+    {
+    <div class="bar tools">
+        <MudButton Variant="Variant.Filled" Color="@(frame.Selected ? Color.Error : Color.Primary)" Disabled="@(!Ready || busy || frame.Pending || number is < 1 or > 255)" OnClick="Toggle">
+            @(busy || frame.Pending ? "Waiting for panel…" : frame.Selected ? "Stop monitoring" : "Start monitoring")
+        </MudButton>
+        <span role="status">@Status</span>
+        <div style="width:150px">
+            <MudSelect T="string" Label="LCD font" @bind-Value="font" Margin="Margin.Dense" Variant="Variant.Outlined">
+                <MudSelectItem T="string" Value="@("Normal")">Normal</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Dot matrix")">Dot matrix</MudSelectItem>
+            </MudSelect>
+        </div>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(!Ready || !frame.CanType)" OnClick="ToggleKeys">@(Unlocked ? "Lock keys" : "Enable keys")</MudButton>
+    </div>
+    }
+    <audio @ref="beep" preload="auto" src="keypad-beep.wav"></audio>
+    @if (soundBlocked && !Embedded)
+    {
+        <MudAlert Severity="Severity.Info" Class="mb-3">
+            Browser audio is paused.
+            <MudButton Color="Color.Primary" StartIcon="@Icons.Material.Filled.VolumeUp" OnClick="EnableSound">Enable sound</MudButton>
+        </MudAlert>
+    }
+    <div class="device">
+        <div class="face">
+            <svg class="shell" viewBox="0 0 500 540" aria-hidden="true">
+                <defs>
+                    <linearGradient id="case" x2=".25" y2="1">
+                        <stop stop-color="#fff"/><stop offset=".55" stop-color="#eef0f1"/><stop offset="1" stop-color="#cdd1d4"/>
+                    </linearGradient>
+                    <linearGradient id="inset" x2="0" y2="1">
+                        <stop stop-color="#7c868c"/><stop offset="1" stop-color="white"/>
+                    </linearGradient>
+                </defs>
+                <rect x="2" y="6" width="496" height="532" rx="35" fill="#a1a8ad"/>
+                <rect x="2" y="2" width="496" height="527" rx="34" fill="url(#case)" stroke="#bdc4ca"/>
+                <g fill="none" stroke-linecap="round">
+                    <path d="M10 204 Q250 218 490 204" stroke="#b4bcc2" stroke-width="5"/>
+                    @if (frame.Indicators[LightBarIndex] is > 0)
+                    {
+                        <g class="@Light(LightBarIndex)">
+                            <path d="@LightBarArc" stroke="#008aff" stroke-width="10" opacity=".55" style="filter:blur(4px)"/>
+                            <path d="@LightBarArc" stroke="#0094ff" stroke-width="5"/>
+                            <path d="@LightBarArc" stroke="#96eaff" stroke-width="2"/>
+                        </g>
+                    }
+                </g>
+                <rect x="39" y="47" width="422" height="105" rx="10" fill="url(#inset)"/>
+                <rect x="43" y="51" width="414" height="97" rx="7" fill="#313d47"/>
+                <rect x="110" y="228" width="271" height="266" rx="22" fill="#b9c1c7" stroke="white" stroke-width="3"/>
+                <text x="39" y="190" fill="#485765" font-size="28" font-weight="900" font-style="italic">DSC</text>
+                <text x="250" y="518" text-anchor="middle" fill="#5e6871" font-size="12" letter-spacing="3">HS2LCD</text>
+            </svg>
+            <div class="statusRow">
+                @foreach (var i in new[]{0,1,4,8})
+                {
+                    <div><i class="@Light(i)" style="--light:@Colors[i]"></i>@Labels[i]</div>
+                }
+            </div>
+            <div class="screen" aria-live="polite" aria-atomic="true" aria-label="Keypad display">
+                @for (int i = 0; i < 32; i++)
+                {
+                    var c = frame.Text[i];
+                    <span class="@Cell(i)">@if (font == "Dot matrix" && LcdGlyph.PathFor(c) is string path)
+                        {<svg viewBox="0 0 50 70" role="img" aria-label="@c.ToString()"><path fill="currentColor" d="@path"/></svg>}
+                        else {@c}</span>
+                }
+            </div>
+            @foreach (var key in Keys)
+            {
+                <button data-key="@key.Code" class="cap @key.Kind" style="@key.Position"
+                        disabled="@(!Unlocked || alarm != null)" aria-label="@key.Name" title="@key.Name"
+                        @onpointerdown="() => Down(key.Code)" @onpointercancel="ClearHold" @onpointerleave="ClearHold"
+                        @oncontextmenu:preventDefault @onclick="() => Press(key.Code)">
+                    @if (key.Icon != null)
+                    {
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="@key.Icon"/></svg>
+                    }
+                    @key.Label
+                </button>
+            }
+            @if (alarm is int code)
+            {
+                <div class="confirm" role="alertdialog" aria-label="Emergency confirmation">
+                    <strong>Send @AlarmName(code) alarm to partition @frame.Partition?</strong>
+                    <MudButton OnClick="CancelAlarm">Cancel</MudButton>
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="() => Confirm(code)">Send @AlarmName(code) alarm</MudButton>
+                </div>
+            }
+        </div>
+    </div>
+    @if (!Embedded)
+    {
+    <p class="hint">@(Unlocked ? "Tap a key, or hold for two seconds and release for a long press. Emergency keys require confirmation. Function labels show the default assignments." : "Start Emulator mode and wait for the LCD, then enable keys in this tab. Monitor mode is read-only.")</p>
+    <MudExpansionPanels>
+        <MudExpansionPanel Text="All indicators">
+
+        <div class="lights">
+            @for (int i = 0; i < Labels.Length; i++)
+            {
+                var value = frame.Indicators[i];
+                <div class="indicator">
+                    <i class="@(value switch { null => "unknown", 0 => "off", 1 => "on", _ => "pulse" })" style="--light:@Colors[i]"></i>
+                    <div>@Labels[i]<small>@(value is byte v ? Cadences[v] : "—")</small></div>
+                </div>
+            }
+        </div>
+        </MudExpansionPanel>
+    </MudExpansionPanels>
+    <div class="bar detail">
+        <span>@(frame.LastUpdate is DateTime time ? $"Last signal {time:HH:mm:ss} UTC" : "No keypad signals received")</span>
+        <span>@frame.Screens LCD updates</span>
+    </div>
+    @if (frame.Rejected > 0) { <MudAlert Severity="Severity.Warning">@frame.Rejected unsupported updates ignored. The display may be incomplete.</MudAlert> }
+    <p class="hint">Stop monitoring to change modes. A dash means an indicator hasn’t reported yet.</p>
+    <KeypadOutputs @key="session" Panel="session" Partition="partition" Number="number" />
+    }
+</section>
+
+@code {
+    private sealed record Cap(int Code, string Label, string Kind, int X, int Y, string? Icon = null)
+    {
+        public string Position => FormattableString.Invariant($"left:{X/5.0}%;top:{Y/5.4:F3}%");
+        public string Name => Code switch { 20 => "Right", 21 => "Left", >=15 => $"F{Code-14} {Label}", _ => Label };
+    }
+    private static readonly Cap[] Keys = [
+        .."123456789*0#".Select((c,i) => new Cap(c == '*' ? 10 : c == '#' ? 11 : c-'0', c.ToString(), "digit", 117+i%3*88, 235+i/3*65)),
+        new(21,"‹","arrow",304,160), new(20,"›","arrow",385,160),
+        new(12,"Fire","alarm",28,243,"M12 2Q13 7 17 9C24 18 14 24 8 20Q2 16 7 9L9 12Z"),
+        new(13,"Aux","alarm",28,327,"M9 3H15V9H21V15H15V21H9V15H3V9H9Z"),
+        new(14,"Panic","alarm",28,411,"M12 2L22 20H2ZM12 8V13M12 16V17"),
+        new(15,"Stay","function",391,231,"M2 11L12 3L22 11M5 9V21H19V9M10 21V14H14V21"),
+        new(16,"Away","function",391,285,"M10 21H4V3H10M8 12H22L17 7M22 12L17 17"),
+        new(17,"Chime","function",391,339,"M4 17H20L18 13V9A6 6 0 0 0 6 9V13ZM10 20Q12 23 14 20"),
+        new(18,"Reset","function",391,393,"M4 10A8 8 0 1 1 5 17M4 4V10H10"),
+        new(19,"Exit","function",391,447,"M11 3H3V21H11M13 7L19 12L13 17M19 12H7")
+    ];
+    private const int LightBarIndex = 9;
+    // Middle third of the molded seam, following its quadratic curve.
+    private const string LightBarArc = "M170 210.222 Q250 211.778 330 210.222";
+    private string Light(int i) => frame.Indicators[i] switch { null => "unknown", 0 => "off", 1 => "on", _ => "pulse" };
+    private string font = "Normal";
+    private object? enabled, unlockToken;
+    private int? alarm, heldCode;
+    private long downAt;
+    private bool Unlocked => Ready && frame.CanType && enabled == frame.Activation;
+    private void LockKeys() { enabled = null; CancelAlarm(); ClearHold(); }
+    private void ToggleKeys()
+    {
+        if (Unlocked) LockKeys();
+        else if (Ready && frame.CanType) { enabled = frame.Activation; unlockToken = new(); notice = null; }
+    }
+    private void Down(int code) { heldCode = code; downAt = Environment.TickCount64; }
+    private void ClearHold() => heldCode = null;
+    private static string AlarmName(int code) => Keys.Single(k => k.Code == code).Label;
+    private void CancelAlarm() => alarm = null;
+    private Task Confirm(int code)
+    {
+        if (alarm != code) return Task.CompletedTask;
+        CancelAlarm();
+        return SendKey(code, true);
+    }
+    private Task Press(int code)
+    {
+        var held = heldCode == code && Environment.TickCount64 - downAt >= 2000;
+        ClearHold();
+        if (!Unlocked || alarm != null) return Task.CompletedTask;
+        if (code is >= 12 and <= 14) { alarm = code; return Task.CompletedTask; }
+        return SendKey(code, held);
+    }
+
+    private readonly SemaphoreSlim keyQueue = new(1);
+    private async Task SendKey(int code, bool held)
+    {
+        var panel = session;
+        var activation = enabled;
+        var token = unlockToken;
+        if (!Unlocked || panel == null) return;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        try
+        {
+            await keyQueue.WaitAsync(timeout.Token);
+            try
+            {
+                if (!Unlocked || enabled != activation || token != unlockToken || panel != session) return;
+                if (!panel.ConfigLock.Wait(0)) { FailKey("Panel busy. Key was not sent."); return; }
+                try
+                {
+                    var current = panel.Keypad.Snapshot;
+                    if (!current.CanType || current.Activation != activation ||
+                        Panels.GetAllSessions().GetValueOrDefault(id) != panel) { LockKeys(); return; }
+                    var result = await Mediator.Send(new SessionCommand {
+                        SessionID = panel.SessionId,
+                        MessageData = KeypadKeyPress.Create(current.Partition, current.Number, code, held)
+                    }, timeout.Token);
+                    if (!result.Success || timeout.IsCancellationRequested) FailKey();
+                }
+                finally { panel.ConfigLock.Release(); }
+            }
+            finally { keyQueue.Release(); }
+        }
+        catch (Exception) { FailKey(); }
+
+        void FailKey(string reason = "Key delivery unconfirmed. Check the LCD before enabling keys again.")
+        {
+            if (enabled != activation || token != unlockToken) return;
+            LockKeys();
+            notice = reason;
+        }
+    }
+
+    private static readonly string[] Labels = ["Ready", "Armed", "Memory", "Bypass", "Trouble", "Program", "Fire", "Backlight", "AC", "Light bar", "Home"];
+    private static readonly string[] Colors = ["#5ae29e","#ff676c","#ffc25c","#ffc25c","#ffc25c","#84bdff","#ff676c","#a6dcff","#5ae29e","#a6dcff","#a6dcff"];
+    private static readonly string[] Cadences = ["Off","On","Flash","Slow flash","Medium flash","Fast flash","One wink","Double wink","Triple wink","Long wink","Long double","Long triple","Status 1","Status 2","Status 3","Armed sleep","Armed stop","System test"];
+    private IReadOnlyDictionary<string, SessionState> sessions = new Dictionary<string, SessionState>();
+    private SessionState? session;
+    private KeypadFrame frame = new();
+    private string id = "";
+    private int partition = 1, number = 1;
+    private byte mode = 2;
+    private string? notice;
+    private bool busy;
+    private readonly CancellationTokenSource lifetime = new();
+    private bool Ready => session is { IsInitialized: true, ConnectionPhase: ConnectionPhase.Connected };
+    private string Status => session == null ? "Offline" : !Ready ? "Panel initializing" :
+        frame.Pending ? "Request pending" : !frame.Selected ? "Monitor off" :
+        frame.Screens > 0 ? "Display received" : frame.LastUpdate != null ? "Waiting for LCD" :
+        frame.Error != null ? "Unconfirmed" : "Waiting for keypad";
+    private string Cell(int i) => (frame.Cursor == i ? (frame.Block ? "block" : "underline") : "") +
+        ((frame.Blink & (1u << i)) != 0 ? " blink" : "");
+
+    [Parameter] public string? PinnedPanel { get; set; }
+    [Parameter] public bool MatrixFont { get; set; }
+    private bool Embedded => PinnedPanel != null;
+
+    protected override void OnInitialized()
+    {
+        if (Embedded) font = MatrixFont ? "Dot matrix" : "Normal";
+        Refresh();
+    }
+    private ElementReference beep;
+    private IJSObjectReference? audio;
+    private bool soundBlocked, disposed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        _ = Watch(lifetime.Token);
+        try
+        {
+            var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/keypadAudio.js");
+            if (disposed) { await module.DisposeAsync(); return; }
+            audio = module;
+            await audio.InvokeVoidAsync("attach", beep);
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    private void OnBuzzer(KeypadDisplay source, PartitionBuzzerNotification message)
+    {
+        if (disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (disposed || source != session?.Keypad || message.Partition != partition || audio == null) return;
+            int count = message.BuzzerType switch { 0 => 0, 9 => 1, 10 => 2, 11 => 3, 12 => 4, 13 => 6, _ => 1 };
+            try
+            {
+                var allowed = await audio.InvokeAsync<bool>("play", beep, count);
+                if (!disposed && count > 0 && soundBlocked != !allowed)
+                {
+                    soundBlocked = !allowed;
+                    StateHasChanged();
+                }
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+        });
+    }
+
+    private async Task EnableSound()
+    {
+        if (audio != null) soundBlocked = !await audio.InvokeAsync<bool>("enable", beep);
+    }
+    private async Task Watch(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(350));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+                await InvokeAsync(() => { if (!token.IsCancellationRequested && Refresh()) StateHasChanged(); });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+    private bool wasReady;
+    private bool Refresh()
+    {
+        var current = Panels.GetAllSessions();
+        var changed = !current.Keys.Order().SequenceEqual(sessions.Keys.Order());
+        sessions = current;
+        if (Embedded)
+            id = sessions.Keys.FirstOrDefault(k => string.Equals(k, PinnedPanel, StringComparison.OrdinalIgnoreCase)) ?? "";
+        else if (!sessions.ContainsKey(id)) id = sessions.Keys.FirstOrDefault() ?? "";
+        if (session != sessions.GetValueOrDefault(id)) { SelectPanel(); changed = true; }
+        var latest = session?.Keypad.Snapshot;
+        if (latest != null && !ReferenceEquals(latest, frame))
+        {
+            frame = latest;
+            if (!Unlocked) LockKeys();
+            if (frame.Selected) { partition = frame.Partition; number = frame.Number; mode = frame.Mode; }
+            else if (Embedded) { partition = number = 1; mode = 2; }
+            changed = true;
+        }
+        if (wasReady != Ready) { if (!Ready) LockKeys(); wasReady = Ready; changed = true; }
+        return changed;
+    }
+    private void SelectPanel()
+    {
+        LockKeys();
+        if (session != null) session.Keypad.Buzzer -= OnBuzzer;
+        soundBlocked = false;
+        session = sessions.GetValueOrDefault(id);
+        if (session != null) session.Keypad.Buzzer += OnBuzzer;
+        frame = session?.Keypad.Snapshot ?? new();
+        partition = frame.Selected ? frame.Partition : 1;
+        number = frame.Selected ? frame.Number : 1;
+        mode = Embedded && !frame.Selected ? (byte)2 : frame.Mode;
+        notice = null;
+    }
+    private async Task Toggle()
+    {
+        var panel = session;
+        if (!Ready || panel == null || busy || number is < 1 or > 255 || Panels.GetSession(id) != panel) return;
+        notice = null;
+        if (!panel.ConfigLock.Wait(0)) { notice = "Panel busy. Wait for the current operation to finish."; return; }
+        try
+        {
+            LockKeys();
+            var start = !frame.Selected;
+            if (!panel.Keypad.Begin(partition, number, start, mode)) { Refresh(); return; }
+            busy = true;
+            Refresh();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            try
+            {
+                var result = await Mediator.Send(new SessionCommand
+                {
+                    SessionID = panel.SessionId,
+                    MessageData = new KeypadMonitorCommand { Partition = partition, Keypad = number, Mode = start ? mode : (byte)0 }
+                }, timeout.Token);
+                var error = timeout.IsCancellationRequested ? "No confirmation within 12 seconds. Stop monitoring before retrying."
+                    : result.Success ? null : result.ErrorMessage ?? "The panel rejected the keypad request.";
+                panel.Keypad.Finish(start, error, timeout.IsCancellationRequested);
+            }
+            catch (Exception)
+            {
+                panel.Keypad.Finish(start, "Keypad request interrupted. Check the connection.", true);
+            }
+        }
+        finally { panel.ConfigLock.Release(); busy = false; Refresh(); }
+    }
+    public async ValueTask DisposeAsync()
+    {
+        disposed = true;
+        if (session != null) session.Keypad.Buzzer -= OnBuzzer;
+        lifetime.Cancel();
+        lifetime.Dispose();
+        if (audio == null) return;
+        try
+        {
+            await audio.InvokeVoidAsync("detach", beep);
+            await audio.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+}

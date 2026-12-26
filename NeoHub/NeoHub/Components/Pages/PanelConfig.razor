@@ -35,7 +35,7 @@
         else
         {
             <MudAlert Severity="Severity.Info" Class="mt-4">
-                Waiting for configuration data. The installer code dialog should have appeared automatically.
+                @(_session?.IsInitialized == true ? "Waiting for installer access…" : "Waiting for the panel to finish initializing…")
             </MudAlert>
         }
     }
@@ -198,6 +198,19 @@
             </MudTabPanel>
 
             @* ══ PARTITIONS TAB ══ *@
+            <MudTabPanel Text="PGM" Icon="@Icons.Material.Filled.PowerSettingsNew">
+                @if (_session is not null)
+                {
+                    <PgmOutputs @key="_session" Panel="_session" InstallerCode="@(_installerCode ?? string.Empty)" />
+                }
+            </MudTabPanel>
+            <MudTabPanel Text="Virtual Zones" Icon="@Icons.Material.Filled.Sensors">
+                @if (_session is not null)
+                {
+                    <VirtualZones @key="_session" Panel="_session" InstallerCode="@(_installerCode ?? string.Empty)" />
+                }
+            </MudTabPanel>
+
             <MudTabPanel Text="Partitions" Icon="@Icons.Material.Filled.Shield">
                 <div style="overflow-x: auto;">
                     <MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="max-height: 70vh;">
@@ -266,7 +279,7 @@
     private PanelConfigurationState? _config;
     private bool _isReading;
     private bool _disposed;
-    private bool _promptShown;
+    private SessionState? _promptedSession;
 
     protected override void OnInitialized()
     {
@@ -277,31 +290,20 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender && !_promptShown)
+        if (_disposed || _isReading) return;
+        if (firstRender && _sessionId is null)
         {
-            _promptShown = true;
-
-            if (_sessionId is null)
-            {
-                Snackbar.Add("No active panel session", Severity.Warning);
-                Navigation.NavigateTo("/connections");
-                return;
-            }
-
-            _session = PanelState.GetSession(_sessionId);
-            _config = _session?.Configuration;
-
-            if (_config is not null)
-            {
-                // Config loaded at startup — capture the installer code for writes
-                _installerCode = AccessCodes.GetConnectionCode(_sessionId, PanelAccessCodeKind.Installer);
-                StateHasChanged();
-                return;
-            }
-
-            // Need to read config — auto-prompt for installer code if needed
-            await ReadAllAsync();
+            Snackbar.Add("No active panel session", Severity.Warning);
+            Navigation.NavigateTo("/connections");
+            return;
         }
+
+        // Startup holds ConfigLock through the live status pull. Queuing a read
+        // here before initialization finishes would repeat the entire pull.
+        if (_session is not { IsInitialized: true } || _config != null ||
+            ReferenceEquals(_promptedSession, _session)) return;
+        _promptedSession = _session;
+        await ReadAllAsync();
     }
 
     private void RefreshSessions()
@@ -309,6 +311,19 @@
         _activeSessions = SessionManager.GetActiveSessions().ToList();
         if (_sessionId is null || !_activeSessions.Contains(_sessionId))
             _sessionId = _activeSessions.FirstOrDefault();
+        BindSession();
+    }
+
+    private void BindSession()
+    {
+        var current = _sessionId is null ? null : PanelState.GetSession(_sessionId);
+        if (!ReferenceEquals(current, _session))
+        {
+            _installerCode = current is null ? null :
+                AccessCodes.GetConnectionCode(current.SessionId, PanelAccessCodeKind.Installer);
+        }
+        _session = current;
+        _config = current?.Configuration;
     }
 
     private void OnSessionsChanged()
@@ -328,8 +343,7 @@
             if (_disposed) return;
             try
             {
-                _session = _sessionId is not null ? PanelState.GetSession(_sessionId) : null;
-                _config = _session?.Configuration;
+                BindSession();
                 StateHasChanged();
             }
             catch (ObjectDisposedException) { }

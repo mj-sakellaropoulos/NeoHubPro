@@ -1,0 +1,9 @@
+@page "/keypad/card/{PanelId}"
+@layout NeoHub.Components.Layout.KeypadCardLayout
+
+<VirtualKeypad @key="(PanelId, Matrix)" PinnedPanel="@PanelId" MatrixFont="@Matrix" />
+
+@code {
+    [Parameter] public string PanelId { get; set; } = "";
+    [SupplyParameterFromQuery(Name = "matrix")] public bool Matrix { get; set; }
+}

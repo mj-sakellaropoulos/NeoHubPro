@@ -363,3 +363,16 @@ MigrationBackup/
 FodyWeavers.xsd
 /TLinkWebPortal/TLinkWebPortal/persist
 /NeoHub/NeoHub/persist
+
+# Local panel data and diagnostics
+.env
+.env.*
+*.pcap
+*.pcapng
+*.log
+events.json
+persist/
+dls-keys/
+dev-cache/
+.storage/
+secrets.yaml

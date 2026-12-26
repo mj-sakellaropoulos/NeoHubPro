@@ -14,17 +14,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="ByteUtility.cs" />
-    <Compile Remove="DeviceHeaderInformation.cs" />
-    <Compile Remove="LegacyInstructionHelper.cs" />
-    <Compile Remove="TLInstructionHelper.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Remove="Tyco.TSP.Communications.Instructions.dll" />
-  </ItemGroup>
-
-  <ItemGroup>
     <InternalsVisibleTo Include="DSC.TLink.Tests" />
   </ItemGroup>
 

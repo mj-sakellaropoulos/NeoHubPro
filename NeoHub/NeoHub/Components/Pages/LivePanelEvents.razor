@@ -1,0 +1,58 @@
+@using NeoHub.Services.Models
+@implements IDisposable
+
+<MudPaper Outlined="true" Class="pa-4">
+    <MudText Typo="Typo.h6">Live events · @rows.Length</MudText>
+    <MudText Typo="Typo.body2">Last 250 notifications (0x0110) for this connection. Times show when NeoHubPro received each event.</MudText>
+    @if (rows.Length == 0)
+    {
+        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mt-3">Waiting for the panel to send an event.</MudText>
+    }
+    else
+    {
+        <div style="overflow-x:auto">
+            <MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Elevation="0" Style="max-height:40vh">
+                <thead><tr><th>Received</th><th>Area</th><th>Event</th><th>Type</th><th>Event code</th><th>Modifier</th><th>Object index</th><th>Payload</th></tr></thead>
+                <tbody>
+                @foreach (var row in rows)
+                {
+                    <tr>
+                        <td>@row.Received.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</td>
+                        @if (row.Event is { } evt)
+                        {
+                            <td>@labels.Area(evt.Partition)</td><td>@labels.Describe(evt.Code)</td><td>@evt.Type</td><td>@($"0x{evt.EventCode:X4}")</td><td>@evt.Modifier</td><td>@evt.ObjectIndex</td>
+                        }
+                        else { <td colspan="6">Unknown format</td> }
+                        <td><code>@row.Payload</code></td>
+                    </tr>
+                }
+                </tbody>
+            </MudSimpleTable>
+        </div>
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public SessionState Panel { get; set; } = default!;
+    private ReceivedEvent[] rows = [];
+    private bool disposed;
+    private NeoEventLabels labels = new();
+    protected override void OnParametersSet() => labels = NeoEventLabels.Capture(Panel);
+    protected override void OnInitialized()
+    {
+        Panel.EventLog.Changed += Update;
+        rows = Panel.EventLog.Snapshot();
+    }
+    private void Update() => _ = InvokeAsync(() =>
+    {
+        if (disposed) return;
+        labels = NeoEventLabels.Capture(Panel);
+        rows = Panel.EventLog.Snapshot();
+        StateHasChanged();
+    });
+    public void Dispose()
+    {
+        disposed = true;
+        Panel.EventLog.Changed -= Update;
+    }
+}

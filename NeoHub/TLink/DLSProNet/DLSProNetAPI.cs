@@ -14,117 +14,93 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-using System.Net;
-using System.Timers;
-using Microsoft.Extensions.Logging;
-using DSC.TLink.Extensions;
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using static DSC.TLink.DLSProNet.DLSProNetCommand;
 
-namespace DSC.TLink.DLSProNet
+namespace DSC.TLink.DLSProNet;
+
+/// <summary>Read-only, one authenticated connection per download. No credential storage or automatic retries.</summary>
+public sealed class DLSProNetAPI
 {
-	public class DLSProNetAPI : IDisposable
-	{
-		ILogger log;
-		TLinkTransport dlsTLinkClient;
-		System.Timers.Timer heartbeat;
-		public DLSProNetAPI(ILogger logger)
-		{
-			log = logger;
+    private readonly Func<Action<string>?, IDlsTransport> createTransport;
+    public DLSProNetAPI() : this(trace => new DLSTLinkTransport(trace)) { }
+    internal DLSProNetAPI(Func<Action<string>?, IDlsTransport> createTransport) =>
+        this.createTransport = createTransport;
 
-			//dlsTLinkClient = new DLSTLinkClient(logger);
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new();
 
-			heartbeat = new System.Timers.Timer(TimeSpan.FromSeconds(1));
-			heartbeat.Elapsed += sendHeartbeat;
-			heartbeat.AutoReset = true;
-		}
-		public void Open(IPAddress address, ushort installerCode = 0xCAFE)
-		{
-			log?.LogDebug($"{nameof(DLSProNetAPI)} opening '{address}' with installer code '{installerCode}'");
+    public async Task<DlsDownload> DownloadAsync(DlsConnection settings, byte buffer = 1, int count = 50,
+        ushort? start = null, Action<string>? trace = null, CancellationToken cancellationToken = default)
+    {
+        settings.Validate();
+        if (buffer is not (1 or 2)) throw new ArgumentException("Select buffer 1 or 2.");
+        if (count is < 0 or > 65536) throw new ArgumentException("Invalid number of events.");
+        var gate = Gates.GetOrAdd(settings.Address.ToString(), _ => new SemaphoreSlim(1,1));
+        if (!gate.Wait(0)) throw new InvalidOperationException("Another DLS read is in progress for this panel.");
+        try
+        {
+            using var client = createTransport(trace);
+            using var connect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            connect.CancelAfter(TimeSpan.FromSeconds(10));
+            await client.OpenAsync(settings, connect.Token);
+            var code = Convert.FromHexString(settings.AccessCode);
+            try { await client.ExchangeAsync(Access, code, Ack, cancellationToken); }
+            finally { CryptographicOperations.ZeroMemory(code); }
+            try
+            {
+                bool neo = settings.Mode == DlsMode.HS3128;
+                var meta = await client.ExchangeAsync(neo ? Counters : Info, [buffer], neo ? CountersReply : Ack, cancellationToken);
+                var info = DlsEvents.ParseInfo(buffer, meta, settings.Mode);
+                trace?.Invoke($"Buffer {buffer} oldest {info.OldestLoop}/{info.Oldest}, newest {info.NewestLoop}/{info.Newest}");
+                var events = new List<DlsEvent>();
+                int total = 0;
+                if (count == 0) return new(info, events, total);
 
-			//(byte[] consoleHeader, byte[] message) = tlinkClient.Connect(address);
-
-			//DeviceHeader deviceHeader = DLSProNetHeader.ParseInitialHeader(message.ToList());
-
-			//if (deviceHeader.KeyID != null)
-			//{
-			//	var aesKey = AESKeyGenerator.FromDeviceHeader(deviceHeader);
-			//	//DLSProNet uses the same key for all messages, sent or received, so set both local and remote keys the same.
-			//	tlinkClient.AES.LocalKey = aesKey;
-			//	tlinkClient.AES.RemoteKey = aesKey;
-			//	tlinkClient.UseEncryption = true;
-			//}
-
-			byte dataMode = 0x01;
-			//dlsTLinkClient.DefaultHeader = new byte[] { dataMode, installerCode.HighByte(), installerCode.LowByte() };
-
-			heartbeat.Start();
-			log?.LogInformation($"{nameof(DLSProNetAPI)} open");
-		}
-		void sendHeartbeat(object? sender, ElapsedEventArgs e)
-		{
-			try
-			{
-				var nopMessage = encodeCommand(DLSProNetCommand.NOP);
-
-				//tlinkClient.SendMessage(nopMessage);
-
-				//var response = tlinkClient.ReadMessage()[0].message.ToList();
-
-				//validateMessage(response);
-
-				//var responseCommand = parseCommand(response);
-
-				//if (responseCommand != DLSProNetCommand.ACK)
-				//{
-					//Figure out what to do with error
-				//}
-			}
-			catch
-			{
-				//Figure out what to do with exception
-			}
-			Console.WriteLine("ping");
-		}
-
-		void validateMessage(List<byte> message)
-		{
-			if (message.Count < 6) throw new Exception();
-
-			var checkSum = message.PopTrailingWord();
-
-			if (checkSum != calculateSimpleChecksum(message)) throw new Exception();
-
-			var length = message.PopLeadingWord();
-
-			if (length != message.Count + 2) throw new Exception();
-		}
-
-		DLSProNetCommand parseCommand(List<byte> message)
-		{
-			ushort result = message.PopLeadingWord();
-			return (DLSProNetCommand)result;
-		}
-
-		byte[] encodeCommand(DLSProNetCommand command)
-		{
-			ushort length = 4;
-			List<byte> result = new List<byte>(6)
-			{
-				length.HighByte(),
-				length.LowByte(),
-				command.U16HighByte(),
-				command.U16LowByte()
-			};
-			var csum = calculateSimpleChecksum(result);
-			result.Add(csum.HighByte());
-			result.Add(csum.LowByte());
-			return result.ToArray();
-		}
-		ushort calculateSimpleChecksum(IEnumerable<byte> bytes) => (ushort)bytes.Sum(b => b);
-		public void Dispose()
-		{
-			heartbeat.Elapsed -= sendHeartbeat;
-			heartbeat.Dispose();
-			//dlsTLinkClient.Dispose();
-		}
-	}
+                // These are the HS3128 ring sizes used by this reader. ProNet numbers
+                // are unsigned 16-bit sequence numbers, independent of the physical ring.
+                int size = neo ? (buffer == 1 ? 1000 : 2000) : 65536;
+                if (info.Oldest >= size || info.Newest >= size ||
+                    (neo && info.OldestLoop != info.NewestLoop && unchecked((byte)(info.OldestLoop!.Value+1)) != info.NewestLoop))
+                    throw new InvalidDataException("Unexpected buffer counters. Inspect metadata before reading.");
+                int available = (info.Newest - info.Oldest + size) % size + 1;
+                int take = Math.Min(count,available);
+                int first = start ?? ((info.Newest + size + 1 - take) % size);
+                int distance = (info.Newest + size - first) % size;
+                if (first >= size || distance >= available) throw new ArgumentException("Starting index outside the reported range.");
+                take = Math.Min(take,distance+1);
+                int batch = neo ? 29 : Math.Max(1, 232 / (15 + info.ExtensionLength));
+                while (total < take)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    int index = (first+total) % size;
+                    int n = Math.Min(Math.Min(take-total, batch),size-index);
+                    byte[] suffix = [(byte)(index >> 8), (byte)index, (byte)(n >> 8), (byte)n];
+                    if (neo)
+                    {
+                        byte loop = (index > info.Newest ? info.OldestLoop : info.NewestLoop)!.Value;
+                        var data = await client.ExchangeAsync(Records, [buffer,loop,..suffix], RecordsReply, cancellationToken);
+                        DlsEvents.ParseNeo(data,loop,index,n,events);
+                    }
+                    else
+                    {
+                        var data = await client.ExchangeAsync(Read, [buffer,..suffix], Ack, cancellationToken);
+                        DlsEvents.ParseProNet(data,index,n,info.ExtensionLength,events);
+                    }
+                    total += n;
+                    trace?.Invoke($"Read {total}/{take} slots, {events.Count} populated");
+                }
+                events.Reverse(); // Keep panel order across clock resets.
+                return new(info,events,total);
+            }
+            finally
+            {
+                // Never issue E5 (save DLS counter) or F7 (programming write).
+                using var close = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try { await client.ExchangeAsync(End, [], Ack, close.Token); }
+                catch (Exception e) { trace?.Invoke($"End session not acknowledged ({e.GetType().Name}). Closing socket."); }
+            }
+        }
+        finally { gate.Release(); }
+    }
 }

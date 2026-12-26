@@ -6,6 +6,8 @@ using System.Text.Json;
 using DSC.TLink.ITv2.MediatR;
 using NeoHub.Api.WebSocket.Models;
 using NeoHub.Services;
+using NeoHub.Services.Models;
+using DSC.TLink.ITv2.Messages;
 
 namespace NeoHub.Api.WebSocket
 {
@@ -17,21 +19,29 @@ namespace NeoHub.Api.WebSocket
     {
         private readonly IPanelStateService _panelState;
         private readonly IPanelCommandService _commandService;
-        private readonly IITv2SessionManager _sessionManager;
+        private readonly IPanelOutputService _outputs;
+        private readonly Func<IEnumerable<string>> _activeSessions;
         private readonly ISessionMonitor _sessionMonitor;
         private readonly ILogger<PanelWebSocketHandler> _logger;
-        private readonly ConcurrentBag<System.Net.WebSockets.WebSocket> _connectedClients = new();
+        private readonly ConcurrentDictionary<System.Net.WebSockets.WebSocket, SemaphoreSlim> _connectedClients = new();
 
         public PanelWebSocketHandler(
             IPanelStateService panelState,
             IPanelCommandService commandService,
             IITv2SessionManager sessionManager,
             ISessionMonitor sessionMonitor,
-            ILogger<PanelWebSocketHandler> logger)
+            ILogger<PanelWebSocketHandler> logger, IPanelOutputService outputs)
+            : this(panelState, commandService, sessionManager.GetActiveSessions, sessionMonitor, logger, outputs) { }
+
+        internal PanelWebSocketHandler(
+            IPanelStateService panelState, IPanelCommandService commandService,
+            Func<IEnumerable<string>> activeSessions, ISessionMonitor sessionMonitor,
+            ILogger<PanelWebSocketHandler> logger, IPanelOutputService outputs)
         {
             _panelState = panelState;
             _commandService = commandService;
-            _sessionManager = sessionManager;
+            _outputs = outputs;
+            _activeSessions = activeSessions;
             _sessionMonitor = sessionMonitor;
             _logger = logger;
 
@@ -40,6 +50,8 @@ namespace NeoHub.Api.WebSocket
             _sessionMonitor.SessionsChanged += OnSessionsChanged;
             _panelState.PartitionStateChanged += OnPartitionChanged;
             _panelState.ZoneStateChanged += OnZoneChanged;
+            _panelState.PgmsChanged += id => _ = BroadcastMessageAsync(new PgmsUpdateMessage(id, Pgms(id)));
+            _panelState.VirtualZonesChanged += OnVirtualZonesChanged;
             _panelState.ConfigurationComplete += OnConfigurationComplete;
         }
 
@@ -55,7 +67,7 @@ namespace NeoHub.Api.WebSocket
 
             var webSocket = await context.WebSockets.AcceptWebSocketAsync();
             var clientId = Guid.NewGuid().ToString("N")[..8];
-            _connectedClients.Add(webSocket);
+            _connectedClients.TryAdd(webSocket, new SemaphoreSlim(1, 1));
             
             _logger.LogInformation("WebSocket client {ClientId} connected from {RemoteIp}. Total clients: {Count}",
                 clientId, context.Connection.RemoteIpAddress, _connectedClients.Count);
@@ -70,7 +82,7 @@ namespace NeoHub.Api.WebSocket
             }
             finally
             {
-                _connectedClients.TryTake(out _);
+                _connectedClients.TryRemove(webSocket, out _);
                 _logger.LogInformation("WebSocket client {ClientId} disconnected. Total clients: {Count}",
                     clientId, _connectedClients.Count);
                 
@@ -100,7 +112,6 @@ namespace NeoHub.Api.WebSocket
                     if (result.MessageType == WebSocketMessageType.Text)
                     {
                         var json = Encoding.UTF8.GetString(buffer, 0, result.Count);
-                        _logger.LogTrace("Client {ClientId} ← {Json}", clientId, json);
                         await ProcessMessageAsync(webSocket, json, clientId);
                     }
                 }
@@ -150,6 +161,28 @@ namespace NeoHub.Api.WebSocket
                         await HandleDisarmCommandAsync(webSocket, disarm, clientId);
                         break;
 
+                    case SetPgmMessage pgm:
+                        await ReplyAsync(webSocket, pgm.RequestId, () =>
+                            _panelState.GetSession(pgm.SessionId) is { } current
+                                ? _outputs.SetPgmAsync(current, pgm.PartitionNumber, pgm.Output, pgm.Slots, pgm.On)
+                                : Task.FromResult(PanelCommandResult.Error("Panel unavailable.")), clientId);
+                        break;
+
+                    case SetVirtualZoneMessage zone:
+                        await ReplyAsync(webSocket, zone.RequestId, () =>
+                            _panelState.GetSession(zone.SessionId) is { } panel
+                                ? _outputs.UpdateZoneAsync(panel, zone.Slot, zone.ZoneNumber, zone.Mask, zone.Values)
+                                : Task.FromResult(PanelCommandResult.Error("Panel unavailable.")), clientId);
+                        break;
+
+                    case KeypadCommandMessage keypad:
+                        await ReplyAsync(webSocket, keypad.RequestId, () => SendKeypadAsync(keypad), clientId);
+                        break;
+
+                    case BypassZoneMessage bypass when bypass.RequestId != null:
+                        await ReplyAsync(webSocket, bypass.RequestId, () => BypassAsync(bypass), clientId);
+                        break;
+
                     case BypassZoneMessage bypassZone:
                         await HandleBypassZoneCommandAsync(webSocket, bypassZone, clientId);
                         break;
@@ -162,19 +195,19 @@ namespace NeoHub.Api.WebSocket
             }
             catch (JsonException ex)
             {
-                _logger.LogError(ex, "Client {ClientId} sent invalid JSON: {Json}", clientId, json);
+                _logger.LogWarning("Client {ClientId} sent invalid JSON", clientId);
                 await SendErrorAsync(webSocket, $"Invalid JSON: {ex.Message}", clientId);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error processing message from client {ClientId}: {Json}", clientId, json);
+                _logger.LogError(ex, "Error processing message from client {ClientId}", clientId);
                 await SendErrorAsync(webSocket, $"Processing error: {ex.Message}", clientId);
             }
         }
 
         private async Task SendFullStateAsync(System.Net.WebSockets.WebSocket webSocket, string clientId)
         {
-            var sessions = _sessionManager.GetActiveSessions()
+            var sessions = _activeSessions()
                 .Where(sessionId => !string.IsNullOrWhiteSpace(sessionId))
                 .Select(sessionId =>
                 {
@@ -185,11 +218,14 @@ namespace NeoHub.Api.WebSocket
                     {
                         SessionId = sessionId,
                         Name = sessionId,
+                        Pgms = Pgms(sessionId),
+                        VirtualZones = VirtualZones(sessionId),
                         Partitions = partitions
                             .Select(kvp => new PartitionDto
                             {
                                 PartitionNumber = kvp.Key,
                                 Name = kvp.Value.DisplayName,
+                                AlarmMemory = kvp.Value.AlarmMemory,
                                 Status = kvp.Value.EffectiveStatus
                             })
                             .ToList(),
@@ -200,6 +236,8 @@ namespace NeoHub.Api.WebSocket
                                 Name = kvp.Value.DisplayName,
                                 DeviceClass = DetermineDeviceClass(kvp.Value),
                                 Open = kvp.Value.IsOpen,
+                                InAlarm = kvp.Value.InAlarm,
+                                AlarmMemory = kvp.Value.AlarmMemory,
                                 Bypassed = kvp.Value.IsBypassed,
                                 Partitions = kvp.Value.Partitions
                             })
@@ -252,6 +290,70 @@ namespace NeoHub.Api.WebSocket
             }
         }
 
+        private async Task ReplyAsync(System.Net.WebSockets.WebSocket socket, string id,
+            Func<Task<PanelCommandResult>> execute, string clientId)
+        {
+            if (string.IsNullOrWhiteSpace(id) || id.Length > 64)
+            {
+                await SendErrorAsync(socket, "Invalid request ID.", clientId);
+                return;
+            }
+            PanelCommandResult result;
+            try { result = await execute(); }
+            catch (ArgumentException) { result = PanelCommandResult.Error("Invalid command parameters."); }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("Panel command interrupted: {Reason}", ex.GetType().Name);
+                result = PanelCommandResult.Error("Command unconfirmed. Check panel state before retrying.");
+            }
+            await SendMessageAsync(socket, new CommandResultMessage(id, result.Success, result.ErrorMessage), clientId);
+        }
+
+        private async Task<PanelCommandResult> BypassAsync(BypassZoneMessage command)
+        {
+            var panel = _panelState.GetSession(command.SessionId);
+            if (panel is not { IsInitialized: true, ConnectionPhase: ConnectionPhase.Connected })
+                return PanelCommandResult.Error("Panel is not ready.");
+            var zone = _panelState.GetZone(command.SessionId, command.ZoneNumber);
+            if (zone == null || !zone.Partitions.Contains(command.PartitionNumber) ||
+                _panelState.GetPartition(command.SessionId, command.PartitionNumber) == null)
+                return PanelCommandResult.Error("Zone is not assigned to this partition.");
+            if (!panel.ConfigLock.Wait(0)) return PanelCommandResult.Error("Panel busy.");
+            try
+            {
+                if (panel.IsInProgrammingMode) return PanelCommandResult.Error("Exit programming mode first.");
+                return await _commandService.BypassZoneAsync(command.SessionId, command.PartitionNumber,
+                    command.ZoneNumber, command.Bypass, command.Code);
+            }
+            finally { panel.ConfigLock.Release(); }
+        }
+
+        private async Task<PanelCommandResult> SendKeypadAsync(KeypadCommandMessage command)
+        {
+            var panel = _panelState.GetSession(command.SessionId);
+            if (panel == null || command.PartitionNumber is < 1 or > 32 ||
+                _panelState.GetPartition(command.SessionId, (byte)command.PartitionNumber) == null)
+                return PanelCommandResult.Error("Unknown panel or partition.");
+            if (command.Keypad is < 1 or > 32 || command.Duration is < 0 or > 255)
+                return PanelCommandResult.Error("Invalid keypad or duration.");
+            CommandMessageBase data = command switch
+            {
+                SendBannerMessage banner => KeypadBanner.FromLines(command.PartitionNumber, command.Keypad,
+                    banner.Route switch
+                    {
+                        "both" => BannerRoute.Both,
+                        "partition" => BannerRoute.PartitionOnly,
+                        "keypad" => BannerRoute.KeypadOnly,
+                        _ => throw new ArgumentException()
+                    }, banner.Line1 ?? "", banner.Line2 ?? "", command.Duration),
+                BuzzerMessage tone when tone.Pattern == 0 || tone.Duration > 0 =>
+                    KeypadBuzzer.Create(command.PartitionNumber, command.Keypad, tone.Pattern,
+                        tone.Pattern == 0 ? 0 : tone.Duration),
+                _ => throw new ArgumentException()
+            };
+            return await _outputs.SendKeypadAsync(panel, data);
+        }
+
         private async Task HandleBypassZoneCommandAsync(
             System.Net.WebSockets.WebSocket webSocket,
             BypassZoneMessage command,
@@ -294,7 +396,16 @@ namespace NeoHub.Api.WebSocket
             try
             {
                 var byteCount = Encoding.UTF8.GetBytes(json, 0, json.Length, rentedBuffer, 0);
-                await webSocket.SendAsync(new ArraySegment<byte>(rentedBuffer, 0, byteCount), WebSocketMessageType.Text, true, CancellationToken.None);
+                // A state notification can arrive during a command acknowledgement.
+                if (!_connectedClients.TryGetValue(webSocket, out var writer)) return;
+                await writer.WaitAsync();
+                try
+                {
+                    if (webSocket.State == WebSocketState.Open)
+                        await webSocket.SendAsync(new ArraySegment<byte>(rentedBuffer, 0, byteCount),
+                            WebSocketMessageType.Text, true, CancellationToken.None);
+                }
+                finally { writer.Release(); }
             }
             finally
             {
@@ -313,14 +424,14 @@ namespace NeoHub.Api.WebSocket
         private void OnSessionsChanged()
         {
             _logger.LogDebug("Session list changed, broadcasting full_state to {Count} clients", 
-                _connectedClients.Count(c => c.State == WebSocketState.Open));
+                _connectedClients.Keys.Count(c => c.State == WebSocketState.Open));
             _ = BroadcastFullStateAsync();
         }
 
         private void OnConfigurationComplete(object? sender, ConfigurationCompleteEventArgs e)
         {
             _logger.LogInformation("Configuration complete for session {SessionId}, broadcasting full_state to {Count} clients",
-                e.SessionId, _connectedClients.Count(c => c.State == WebSocketState.Open));
+                e.SessionId, _connectedClients.Keys.Count(c => c.State == WebSocketState.Open));
             _ = BroadcastFullStateAsync();
         }
 
@@ -339,11 +450,30 @@ namespace NeoHub.Api.WebSocket
             {
                 SessionId = e.SessionId,
                 PartitionNumber = e.Partition.PartitionNumber,
+                AlarmMemory = e.Partition.AlarmMemory,
                 Status = e.Partition.EffectiveStatus
             };
 
             _ = BroadcastMessageAsync(message);
         }
+
+        private PgmChannel[] Pgms(string id) => _panelState.GetSession(id) is { } panel
+            ? panel.Pgms.Channels(panel.MaxPartitions) : [];
+
+        private VirtualZoneDto[] VirtualZones(string id)
+        {
+            var panel = _panelState.GetSession(id);
+            if (panel == null) return [];
+            return panel.VirtualZones.Active().Select(mapping =>
+            {
+                var zone = _panelState.GetZone(id, (byte)mapping.Zone);
+                return new VirtualZoneDto(mapping.Slot, mapping.Zone, zone?.DisplayName ?? $"Zone {mapping.Zone}",
+                    (int?)VirtualZoneState.Reported(zone), (int?)mapping.Sent);
+            }).ToArray();
+        }
+
+        private void OnVirtualZonesChanged(string id) =>
+            _ = BroadcastMessageAsync(new VirtualZonesUpdateMessage(id, VirtualZones(id)));
 
         private void OnZoneChanged(object? sender, ZoneStateChangedEventArgs e)
         {
@@ -361,15 +491,19 @@ namespace NeoHub.Api.WebSocket
                 SessionId = e.SessionId,
                 ZoneNumber = e.Zone.ZoneNumber,
                 Open = e.Zone.IsOpen,
+                InAlarm = e.Zone.InAlarm,
+                AlarmMemory = e.Zone.AlarmMemory,
                 Bypassed = e.Zone.IsBypassed
             };
 
             _ = BroadcastMessageAsync(message);
+            if (_panelState.GetSession(e.SessionId)?.VirtualZones.Active().Any(m => m.Zone == e.Zone.ZoneNumber) == true)
+                OnVirtualZonesChanged(e.SessionId);
         }
 
         private async Task BroadcastFullStateAsync()
         {
-            var openClients = _connectedClients.Where(c => c.State == WebSocketState.Open).ToList();
+            var openClients = _connectedClients.Keys.Where(c => c.State == WebSocketState.Open).ToList();
             _logger.LogTrace("Broadcasting full_state to {Count} clients", openClients.Count);
 
             foreach (var client in openClients)
@@ -387,7 +521,7 @@ namespace NeoHub.Api.WebSocket
 
         private async Task BroadcastMessageAsync(WebSocketMessage message)
         {
-            var openClients = _connectedClients.Where(c => c.State == WebSocketState.Open).ToList();
+            var openClients = _connectedClients.Keys.Where(c => c.State == WebSocketState.Open).ToList();
             _logger.LogTrace("Broadcasting {MessageType} to {Count} clients", message.GetType().Name, openClients.Count);
 
             foreach (var client in openClients)

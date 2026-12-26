@@ -267,6 +267,7 @@ internal sealed class ITv2Session : IITv2Session
 
     private async Task ReceivePumpAsync()
     {
+        var fragments = new LongPacketReassembler();
         var ct = _shutdownCts.Token;
         try
         {
@@ -317,6 +318,22 @@ internal sealed class ITv2Session : IITv2Session
                     await SendSimpleAckAsync(packet.SenderSequence, ct);
                 }
 
+                try
+                {
+                    var assembled = fragments.Accept(packet, Environment.TickCount64);
+                    if (assembled is null) continue;
+                    if (packet.Message is DefaultMessage { Command: ITv2Command.Connection_Encapsulated_Command_for_Long_Packets })
+                        _logger.LogInformation("Reassembled ITv2 {MessageType} for receiver {Receiver}",
+                            assembled.Value.Message.GetType().Name, packet.ReceiverSequence);
+                    packet = assembled.Value;
+                }
+                catch (InvalidDataException ex)
+                {
+                    _logger.LogWarning("Discarded long packet for receiver {Receiver}: {Reason}",
+                        packet.ReceiverSequence, ex.Message);
+                    continue;
+                }
+
                 if (packet.Message is ConnectionEndSession)
                 {
                     _logger.LogInformation("Received END_SESSION from panel, shutting down");
@@ -324,11 +341,9 @@ internal sealed class ITv2Session : IITv2Session
                     break;
                 }
 
-                if (_pendingReceivers.Any(receiver => receiver.TryReceive(packet)))
-                {
-                    CleanupCompletedReceivers();
-                    continue;
-                }
+                var consumed = _pendingReceivers.Any(receiver => receiver.TryReceive(packet));
+                CleanupCompletedReceivers();
+                if (consumed) continue;
 
                 // Discard unsolicited notifications during the initial message burst
                 if (!_sessionReady.Task.IsCompleted)
@@ -433,7 +448,7 @@ internal sealed class ITv2Session : IITv2Session
             }
             else
             {
-                receiver = MessageReceiver.CreateNotificationReceiver(senderSeq);
+                receiver = MessageReceiver.CreateNotificationReceiver(senderSeq, message as KeypadKeyPress);
             }
 
             _pendingReceivers.Add(receiver);
@@ -464,7 +479,8 @@ internal sealed class ITv2Session : IITv2Session
 
         _logger.LogDebug("TX [{SenderSeq}→{ReceiverSeq}] {MessageType}",
             packet.SenderSequence, packet.ReceiverSequence, packet.Message.GetType().Name);
-        _logger.LogTrace("TX bytes: {Bytes}", new HexBytes(plaintext));
+        if (packet.Message is not (KeypadKeyPress or KeypadBanner or ConfigurationEnter))
+            _logger.LogTrace("TX bytes: {Bytes}", new HexBytes(plaintext));
 
         var encoded = _encryption?.HandleOutboundData(plaintext) ?? plaintext;
         return await _transport.SendAsync(encoded, ct);
@@ -526,7 +542,6 @@ internal sealed class ITv2Session : IITv2Session
         {
             var decrypted = _encryption?.HandleInboundData(payload.ToArray()) ?? payload.ToArray();
             var span = new ReadOnlySpan<byte>(decrypted);
-            _logger.LogTrace("RX bytes: {Bytes}", new HexBytes(decrypted));
             ITv2Framing.RemoveFraming(ref span);
 
             byte senderSeq = span.PopByte();
@@ -536,7 +551,14 @@ internal sealed class ITv2Session : IITv2Session
             _logger.LogDebug("RX [{SenderSeq}→{ReceiverSeq}] {MessageType}",
                 senderSeq, receiverSeq, message.GetType().Name);
 
-            if (_logger.IsEnabled(LogLevel.Debug) && message is not SimpleAck)
+            // A screen or keypress can contain sensitive panel information, even in a batch.
+            if (message is CommandResponse response)
+                // Only the sender knows which command-specific response table applies.
+                _logger.LogDebug("RX command response: sequence {Sequence}, code 0x{Code:X2}",
+                    response.CommandSequence, (byte)response.ResponseCode);
+            else if (_logger.IsEnabled(LogLevel.Debug) && message is not (SimpleAck or MultipleMessagePacket or PartitionBannerNotification) &&
+                message.Command != ITv2Command.Connection_Encapsulated_Command_for_Long_Packets &&
+                (ushort)message.Command is not (>= 0x0F00 and <= 0x0F04))
                 _logger.LogDebug("RX detail: {Message}", new MessageLog(message));
 
             return new ITv2Packet(senderSeq, receiverSeq, message);
@@ -690,4 +712,3 @@ internal sealed class ITv2Session : IITv2Session
 
     #endregion
 }
-

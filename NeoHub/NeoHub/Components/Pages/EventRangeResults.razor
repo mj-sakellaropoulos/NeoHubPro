@@ -1,0 +1,45 @@
+@using DSC.TLink.ITv2.Messages
+
+<MudPaper Outlined="true" Class="pa-4">
+    <MudStack Spacing="2">
+        <MudText Typo="Typo.h6">History response · @Source → 0x4101</MudText>
+        @foreach (var payload in Packets)
+        {
+            var batch = EventRangeResponse.Decode(payload);
+            @if (batch != null)
+            {
+                <MudText Typo="Typo.subtitle2">Buffer @batch.BufferId · Starting number @batch.FirstNumber · @batch.Count events · @(batch.Last ? "Final packet" : "More packets indicated")</MudText>
+            }
+            @if (batch?.Complete != true)
+            {
+                <MudAlert Severity="Severity.Warning">The packet does not match the expected layout. Only complete records are shown.</MudAlert>
+            }
+            @if (batch?.Records.Count > 0)
+            {
+                <div style="overflow-x:auto">
+                    <MudSimpleTable Dense="true" Hover="true" Elevation="0" FixedHeader="true" Style="max-height:40vh">
+                        <thead><tr><th>Panel time</th><th>Tag</th><th>Word 1</th><th>Word 2</th><th>Compact value</th><th>Word 3</th><th>Detail</th><th>Extension</th></tr></thead>
+                        <tbody>
+                        @foreach (var item in batch.Records)
+                        {
+                            <tr>
+                                <td>@(item.PanelTime?.ToString("yyyy-MM-dd HH:mm:ss") ?? "Unknown")</td>
+                                <td>@item.Tag</td><td>@item.Word1</td><td>@item.Word2</td><td>@item.Value</td><td>@item.Word3</td>
+                                <td>@Hex(item.Detail)</td><td>@Hex(item.Extension)</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </MudSimpleTable>
+                </div>
+            }
+            <code style="overflow-wrap:anywhere">@Hex(payload)</code>
+        }
+    </MudStack>
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public EventRangeResponse Response { get; set; } = default!;
+    [Parameter] public string Source { get; set; } = "";
+    private IEnumerable<byte[]> Packets => Response.Continuations.Prepend(Response.Data);
+    private static string Hex(byte[] bytes) => bytes.Length == 0 ? "—" : BitConverter.ToString(bytes).Replace('-', ' ');
+}

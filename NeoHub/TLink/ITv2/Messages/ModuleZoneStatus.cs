@@ -1,4 +1,4 @@
-﻿using DSC.TLink.ITv2.Enumerations;
+using DSC.TLink.ITv2.Enumerations;
 using DSC.TLink.Serialization;
 
 
@@ -11,8 +11,27 @@ namespace DSC.TLink.ITv2.Messages
         public int ZoneStart { get; init; }
         [CompactInteger]
         public int ZoneCount { get; init; }
-        public byte StatusSizeInBytes { get; init; }    //I think this should always be 1
+        public byte StatusSizeInBytes { get; init; }
         public ZoneStatusEnum[] ZoneStatusBytes { get; init; } = Array.Empty<ZoneStatusEnum>();
+
+        // Pro panels can return two bytes per zone across multiple 0x0622 frames.
+        public static IEnumerable<ModuleZoneStatus> StatusRequests(int maxZones)
+        {
+            if (maxZones > 0)
+                yield return new ModuleZoneStatus { ZoneStart = 1, ZoneCount = maxZones };
+        }
+
+        public IEnumerable<(byte Number, ZoneStatusEnum Flags)> DecodeZones(int maxZones)
+        {
+            if (StatusSizeInBytes is not (1 or 2) || ZoneStart < 1 || ZoneCount < 1 ||
+                (long)ZoneStart + ZoneCount - 1 > Math.Min(maxZones, byte.MaxValue) ||
+                ZoneStatusBytes.Length != (long)ZoneCount * StatusSizeInBytes)
+                throw new InvalidDataException("Invalid zone status range, record size or payload length.");
+
+            // The second byte in Pro records has no confirmed interpretation.
+            for (int i = 0; i < ZoneCount; i++)
+                yield return ((byte)(ZoneStart + i), ZoneStatusBytes[i * StatusSizeInBytes]);
+        }
 
         [Flags]
         public enum ZoneStatusEnum : byte

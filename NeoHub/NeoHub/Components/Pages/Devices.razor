@@ -1,0 +1,121 @@
+@page "/devices"
+@using NeoHub.Services
+@using NeoHub.Services.Models
+@inject IPanelStateService Panels
+@implements IDisposable
+
+<PageTitle>Devices · NeoHubPro</PageTitle>
+<MudStack Spacing="3">
+    <MudText Typo="Typo.h4">Devices</MudText>
+    @if (ids.Length == 0)
+    {
+        <MudAlert Severity="Severity.Info">Waiting for a panel connection.</MudAlert>
+    }
+    else
+    {
+        <MudSelect T="string" Label="Panel" Value="@id" ValueChanged="SelectPanel" Variant="Variant.Outlined" Margin="Margin.Dense">
+            @foreach (var item in ids)
+            {
+                <MudSelectItem Value="@item">@item</MudSelectItem>
+            }
+        </MudSelect>
+        @if (snapshot.Reading)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+            <MudText>Reading enrollment records…</MudText>
+        }
+        else if (snapshot.Attempt == null)
+        {
+            <MudAlert Severity="Severity.Info">Inventory requires an installer code in Connections and a successful configuration read.</MudAlert>
+        }
+        @if (snapshot.Completed is DateTime time)
+        {
+            <MudText Typo="Typo.body2">Enrollment records as of @time.ToString("yyyy-MM-dd HH:mm:ss") UTC. Enrollment does not confirm that a device is online.</MudText>
+        }
+        @if (snapshot.Issues.Length > 0)
+        {
+            <MudAlert Severity="Severity.Warning">
+                Inventory incomplete. Some devices may be missing.
+                <MudExpansionPanels Elevation="0">
+                    <MudExpansionPanel Text="Read details">
+                        @foreach (var issue in snapshot.Issues)
+                        {
+                            <MudText Typo="Typo.body2">@issue</MudText>
+                        }
+                    </MudExpansionPanel>
+                </MudExpansionPanels>
+            </MudAlert>
+        }
+        <MudTabs Elevation="1" Rounded="true" PanelClass="pa-3">
+            @foreach (var section in new[] { 804, 903 })
+            {
+                var devices = snapshot.Devices.Where(d => d.Section == section).ToArray();
+                var name = section == 804 ? "PowerG" : "Corbus";
+                <MudTabPanel Text="@($"{name} ({devices.Length})")">
+                    <MudTable T="EnrolledDevice" Items="@devices" Dense="true" Hover="true" Elevation="0">
+                        <HeaderContent>
+                            <MudTh>Device type</MudTh><MudTh>Slot</MudTh><MudTh>Section</MudTh><MudTh>Enrollment data (hex)</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="Device type">@context.Type</MudTd>
+                            <MudTd DataLabel="Slot">@context.Slot</MudTd>
+                            <MudTd DataLabel="Section">@($"[{context.Section}][000][{context.Address:000}]")</MudTd>
+                            <MudTd DataLabel="Enrollment data">@context.Record</MudTd>
+                        </RowTemplate>
+                        <NoRecordsContent>
+                            <MudText>@(snapshot.Completed == null || snapshot.Issues.Length != 0 ? "No confirmed records available." : $"No {name} devices enrolled.")</MudText>
+                        </NoRecordsContent>
+                    </MudTable>
+                </MudTabPanel>
+            }
+        </MudTabs>
+    }
+</MudStack>
+
+@code {
+    private string[] ids = [];
+    private string id = "";
+    private InventorySnapshot snapshot = new();
+    private readonly CancellationTokenSource lifetime = new();
+
+    protected override void OnInitialized()
+    {
+        Refresh();
+        _ = Watch(lifetime.Token);
+    }
+
+    private void SelectPanel(string value)
+    {
+        id = value;
+        Refresh();
+    }
+
+    private bool Refresh()
+    {
+        var sessions = Panels.GetAllSessions();
+        var next = sessions.Keys.Order().ToArray();
+        if (!sessions.ContainsKey(id)) id = next.FirstOrDefault() ?? "";
+        var current = sessions.GetValueOrDefault(id)?.Inventory;
+        if (ids.SequenceEqual(next) && (current == null || ReferenceEquals(current, snapshot))) return false;
+        ids = next;
+        snapshot = current ?? new();
+        return true;
+    }
+
+    private async Task Watch(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+                if (Refresh()) StateHasChanged();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

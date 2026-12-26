@@ -8,6 +8,7 @@ namespace NeoHub.Services.Models
         public byte PartitionNumber { get; set; }
         public string? Name { get; set; }
         public string DisplayName => Name ?? $"Partition {PartitionNumber}";
+        public bool? AlarmMemory { get; set; }
         public bool IsReady { get; set; }
         public PartitionStatus Status { get; set; } = PartitionStatus.Unknown;
         public DateTime LastUpdated { get; set; } = DateTime.UtcNow;
@@ -32,7 +33,7 @@ namespace NeoHub.Services.Models
         /// During exit delay, this returns Arming regardless of the stored Status.
         /// </summary>
         public PartitionStatus EffectiveStatus =>
-            ExitDelayActive && ExitDelayRemaining.HasValue && ExitDelayRemaining.Value > TimeSpan.Zero
+            Status != PartitionStatus.Triggered && ExitDelayActive && ExitDelayRemaining.HasValue && ExitDelayRemaining.Value > TimeSpan.Zero
                 ? PartitionStatus.Arming
                 : Status;
 

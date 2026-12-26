@@ -1,0 +1,172 @@
+@using NeoHub.Services.Settings
+@using Microsoft.Extensions.Options
+@inject IOptionsMonitor<PanelConnectionsSettings> Connections
+@inject DlsProfiles Profiles
+@using NeoHub.Services
+@using NeoHub.Services.Models
+@inject IPanelStateService Panels
+@using DSC.TLink.DLSProNet
+@inject DLSProNetAPI Client
+@inject ILogger<DlsHistory> Log
+@implements IDisposable
+
+<MudPaper Outlined="true" Class="pa-4">
+    <MudStack Spacing="2">
+        <MudText Typo="Typo.h6">DLS event history</MudText>
+        @if (Profile is { } saved)
+        {
+            <MudText Typo="Typo.body2">@saved.Host · Port @saved.Port · @saved.Mode
+                <MudLink Href="@SettingsLink">Edit connection</MudLink>
+            </MudText>
+            <MudText Typo="Typo.caption">Close DLS5 first. A download may interrupt ITv2 and create a panel log entry.</MudText>
+        }
+        else
+        {
+            <MudAlert Severity="Severity.Info">
+                <MudLink Href="@SettingsLink">Configure DLS in Connections</MudLink> to read this panel’s event history.
+            </MudAlert>
+        }
+        <MudGrid Spacing="2">
+            <MudItem xs="12" sm="5">
+                <MudSelect T="int" Label="Buffer" @bind-Value="buffer" Disabled="Busy" Margin="Margin.Dense" Variant="Variant.Outlined">
+                    <MudSelectItem T="int" Value="1">1 · Main</MudSelectItem>
+                    <MudSelectItem T="int" Value="2">2 · Secondary</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="6" sm="4">
+                <MudNumericField T="int" Label="Latest slots" Min="1" Max="65536" @bind-Value="limit" Disabled="@(Busy || all)" Margin="Margin.Dense" Variant="Variant.Outlined" />
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudCheckBox T="bool" @bind-Value="all" Disabled="Busy" Label="Entire buffer" Color="Color.Primary" />
+            </MudItem>
+        </MudGrid>
+        <MudStack Row="true" Wrap="Wrap.Wrap" AlignItems="AlignItems.Center">
+            <MudButton Color="Color.Primary" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Info" OnClick="() => Download(true)" Disabled="@(Busy || IntegrationBusy || Profile == null)">Read counters</MudButton>
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.Download" OnClick="() => Download(false)" Disabled="@(Busy || IntegrationBusy || Profile == null)">Read history</MudButton>
+            @if (Busy)
+            {
+                <MudButton Color="Color.Error" OnClick="Cancel">Cancel</MudButton>
+                <MudProgressCircular Indeterminate="true" Size="Size.Small" />
+                <MudText Typo="Typo.body2">@progress</MudText>
+            }
+        </MudStack>
+        @if (error != null)
+        {
+            <MudAlert Severity="Severity.Warning">@error</MudAlert>
+        }
+        @if (result is { } download)
+        {
+            var info = download.Info;
+            <MudText Typo="Typo.subtitle2">@source · Buffer @info.Buffer · Oldest @Position(info.OldestLoop,info.Oldest) · Newest @Position(info.NewestLoop,info.Newest)</MudText>
+            @if (info.SavedIndex is ushort savedIndex)
+            {
+                <MudText Typo="Typo.caption">Saved DLS position @Position(info.SavedLoop,savedIndex) · Unchanged by NeoHubPro</MudText>
+            }
+            @if (info.PercentFull is byte percent)
+            {
+                <MudText Typo="Typo.caption">@percent% full · @info.ExtensionLength extended bytes</MudText>
+            }
+            @if (download.SlotsRead > 0)
+            {
+                <MudText Typo="Typo.body2">@download.Events.Count events from @download.SlotsRead slots · Newest first · Panel local time</MudText>
+                <MudTextField T="string" @bind-Value="search" Label="Search events, names, areas or codes"
+                              Immediate="true" DebounceInterval="200" Clearable="true" Variant="Variant.Outlined"
+                              Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
+                <MudTable T="DlsEvent" @key="download" Items="@download.Events" Filter="Matches" Dense="true" Hover="true" Elevation="0" RowsPerPage="25" FixedHeader="true" Height="420px">
+                    <HeaderContent>
+                        <MudTh>Position</MudTh><MudTh>Panel time</MudTh><MudTh>Area</MudTh><MudTh>Event</MudTh><MudTh>Code</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="Position">@Position(context.Loop,context.Index)</MudTd>
+                        <MudTd DataLabel="Panel time">@(context.PanelTime?.ToString("yyyy-MM-dd HH:mm:ss") ?? "Unknown")</MudTd>
+                        <MudTd DataLabel="Area">@labels.Area(context.Partition)</MudTd>
+                        <MudTd DataLabel="Event">@context.Description</MudTd>
+                        <MudTd DataLabel="Code"><code>@context.Code</code></MudTd>
+                    </RowTemplate>
+                    <NoRecordsContent><MudText>No matching events.</MudText></NoRecordsContent>
+                    <PagerContent><MudTablePager PageSizeOptions="@(new[] { 25, 50, 100 })" /></PagerContent>
+                </MudTable>
+            }
+        }
+    </MudStack>
+</MudPaper>
+
+@code {
+    [Parameter] public string Integration { get; set; } = "";
+    [Parameter] public bool IntegrationBusy { get; set; }
+    [Parameter] public EventCallback<bool> BusyChanged { get; set; }
+    private DlsProfile? Profile => Connections.CurrentValue.FindBySessionId(Integration)?.Dls;
+    private string SettingsLink => string.IsNullOrEmpty(Integration) ? "connections" : "connections?expand=" + Uri.EscapeDataString(Integration);
+    private string source = "", progress = "";
+    private int buffer = 1, limit = 50;
+    private bool all, disposed;
+    private DlsDownload? result;
+    private NeoEventLabels labels = new();
+    private string search = "";
+
+    private bool Matches(DlsEvent row)
+    {
+        if (string.IsNullOrWhiteSpace(search)) return true;
+        string term = search.Trim();
+        return row.Description.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+               labels.Area(row.Partition).Contains(term, StringComparison.OrdinalIgnoreCase) ||
+               ("0x" + row.Code).Contains(term, StringComparison.OrdinalIgnoreCase) ||
+               Position(row.Loop,row.Index).Contains(term, StringComparison.OrdinalIgnoreCase) ||
+               (row.PanelTime?.ToString("yyyy-MM-dd HH:mm:ss").Contains(term) ?? false);
+    }
+
+    private string? error;
+    private CancellationTokenSource? running;
+    private bool Busy => running != null;
+
+    private static string Position(byte? loop, ushort number) => loop.HasValue ? $"{loop}/{number}" : number.ToString();
+
+    private async Task Download(bool metadata)
+    {
+        if (Busy || disposed) return;
+        if (IntegrationBusy) { error = "Wait for the ITv2 read to finish."; return; }
+        using var cts = new CancellationTokenSource();
+        running = cts;
+        result = null;
+        error = null;
+        progress = "Connecting…";
+        try
+        {
+            if (Profile is not { } profile) { error = "Configure DLS in Connections first."; return; }
+            var settings = Profiles.Open(Integration, profile);
+            await BusyChanged.InvokeAsync(true);
+            source = $"{Integration} · {settings.Mode}";
+            var target = Panels.GetAllSessions().Values.FirstOrDefault(p =>
+                string.Equals(p.SessionId, Integration, StringComparison.OrdinalIgnoreCase));
+            labels = NeoEventLabels.Capture(target);
+            search = "";
+            var history = await Client.DownloadAsync(settings,(byte)buffer,metadata ? 0 : all ? 65536 : limit,
+                trace: message =>
+                {
+                    Log.LogDebug("DLS {Detail}", message);
+                    if (!message.StartsWith("Read ") && !message.StartsWith("End session")) return;
+                    _ = InvokeAsync(() =>
+                    {
+                        if (disposed || running != cts) return;
+                        if (message.StartsWith("End session")) error = message;
+                        else progress = message;
+                        StateHasChanged();
+                    });
+                }, cancellationToken:cts.Token);
+            result = settings.Mode == DlsMode.HS3128
+                ? history with { Events = history.Events.Select(row => row with
+                    { Description = labels.Describe(Convert.ToUInt32(row.Code, 16)) }).ToArray() }
+                : history;
+        }
+        catch (OperationCanceledException) { error = cts.IsCancellationRequested ? "Download cancelled." : "DLS request timed out."; }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Log.LogWarning("DLS history failed ({Reason})", ex.GetType().Name);
+        }
+        finally { running = null; if (!disposed) await BusyChanged.InvokeAsync(false); }
+    }
+
+    private void Cancel() => running?.Cancel();
+    public void Dispose() { disposed = true; Cancel(); }
+}

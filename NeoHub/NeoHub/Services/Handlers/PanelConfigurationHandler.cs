@@ -47,20 +47,26 @@ namespace NeoHub.Services.Handlers
             // Ensure the session exists — it may not have been created yet
             // since the connected notification fires early in the lifecycle.
             _panelState.UpdateSession(sessionId, s => s.ConnectionPhase = ConnectionPhase.Handshake);
-            var session = _panelState.GetSession(sessionId)!;
+            var session = _panelState.GetSession(sessionId);
+            if (session == null) return;
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Disconnected.Token);
+            cancellationToken = lifetime.Token;
 
             // Acquire the config lock for the entire initialization sequence.
             // This prevents user-initiated operations from interleaving.
-            await session.ConfigLock.WaitAsync(cancellationToken);
+            bool acquired = false;
 
             try
             {
+                await session.ConfigLock.WaitAsync(cancellationToken);
+                acquired = true;
                 // ── 1. Capabilities ──
                 var capabilities = await RequestAsync<ConnectionSystemCapabilities>(
                     sessionId,
                     new CommandRequestMessage { Request = new ConnectionSystemCapabilities() },
                     cancellationToken);
 
+                cancellationToken.ThrowIfCancellationRequested();
                 if (capabilities == null)
                 {
                     _logger.LogWarning("Failed to get system capabilities, aborting config pull");
@@ -103,14 +109,20 @@ namespace NeoHub.Services.Handlers
                             return new SectionResult(true);
                         }, cancellationToken);
 
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (result.Success)
                         ApplyConfigurationToSessionState(sessionId, effectiveZones, capabilities.MaxPartitions);
                     else
+                    {
+                        session.Inventory = session.Inventory with { Attempt = DateTime.UtcNow,
+                            Issues = ["Installer configuration unavailable. Check the installer code and panel diagnostics."] };
                         _logger.LogWarning("Installer config read failed: {Error}", result.ErrorMessage);
+                    }
                 }
 
                 // Fall back to explicit label pull if no config was read
-                session = _panelState.GetSession(sessionId)!;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_panelState.GetSession(sessionId) != session) return;
                 if (session.Configuration is null)
                 {
                     await PullZoneLabelsAsync(sessionId, effectiveZones, cancellationToken);
@@ -118,11 +130,41 @@ namespace NeoHub.Services.Handlers
                 }
 
                 // ── 3. Status reads (always) ──
+                cancellationToken.ThrowIfCancellationRequested();
                 _panelState.UpdateSession(sessionId, s => s.ConnectionPhase = ConnectionPhase.ReadingStatus);
                 await PullPartitionStatusAsync(sessionId, capabilities.MaxPartitions, cancellationToken);
                 await PullZoneStatusAsync(sessionId, effectiveZones, cancellationToken);
 
-                _panelState.UpdateSession(sessionId, s => s.ConnectionPhase = ConnectionPhase.Connected);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_panelState.GetSession(sessionId) != session) return;
+                _panelState.UpdateSession(sessionId, s =>
+                {
+                    s.IsInitialized = true;
+                    s.ConnectionPhase = ConnectionPhase.Connected;
+                });
+                if (connectionSettings?.AutoStartKeypad != false && session.Keypad.Begin(1, 1, true, 2))
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(12));
+                    try
+                    {
+                        var result = await _mediator.Send(new SessionCommand
+                        {
+                            SessionID = sessionId,
+                            MessageData = new KeypadMonitorCommand { Partition = 1, Keypad = 1, Mode = 2 }
+                        }, timeout.Token);
+                        var error = timeout.IsCancellationRequested ? "Keypad start timed out."
+                            : result.Success ? null : result.ErrorMessage ?? "Keypad start rejected.";
+                        session.Keypad.Finish(true, error, timeout.IsCancellationRequested);
+                        if (error != null) _logger.LogWarning("Keypad startup failed: {Error}", error);
+                    }
+                    catch (Exception ex)
+                    {
+                        session.Keypad.Finish(true, "Keypad start interrupted.", true);
+                        _logger.LogWarning(ex, "Keypad startup interrupted");
+                    }
+                }
+                cancellationToken.ThrowIfCancellationRequested();
                 _panelState.OnConfigurationComplete(sessionId);
                 _logger.LogInformation("Panel configuration pull complete");
             }
@@ -136,8 +178,8 @@ namespace NeoHub.Services.Handlers
             }
             finally
             {
-                _panelState.UpdateSession(sessionId, s => s.IsInitialized = true);
-                session.ConfigLock.Release();
+
+                if (acquired) session.ConfigLock.Release();
             }
         }
 
@@ -149,6 +191,7 @@ namespace NeoHub.Services.Handlers
                     SessionID = sessionId,
                     MessageData = request
                 }, token);
+                token.ThrowIfCancellationRequested();
                 return response.Success ? response.MessageData as SectionReadResponse : null;
             };
 
@@ -289,6 +332,7 @@ namespace NeoHub.Services.Handlers
                     && partition - 1 < partEnables.Count
                     && partEnables[partition - 1] != PanelConfiguration.Sections.PartitionEnable.Enabled)
                     continue;
+                _logger.LogInformation("Requesting initial status for partition {Partition}", partition);
                 var response = await RequestAsync<ModulePartitionStatus>(
                     sessionId,
                     new CommandRequestMessage
@@ -311,31 +355,8 @@ namespace NeoHub.Services.Handlers
                 var s1 = response.Status1;
                 var s2 = response.Status2;
 
-                // Map flags to status — check in priority order
-                if (s2.HasFlag(ModulePartitionStatus.PartitionStatus2.PartitionInAlarm))
-                {
-                    state.Status = PartitionStatus.Triggered;
-                }
-                else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress))
-                {
-                    state.Status = PartitionStatus.Pending;
-                }
-                else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.StayArmed))
-                {
-                    state.Status = PartitionStatus.ArmedHome;
-                }
-                else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.NightArmed))
-                {
-                    state.Status = PartitionStatus.ArmedNight;
-                }
-                else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.Armed))
-                {
-                    state.Status = PartitionStatus.ArmedAway;
-                }
-                else
-                {
-                    state.Status = PartitionStatus.Disarmed;
-                }
+                state.Status = AlarmStatus.Decode(response);
+                state.AlarmMemory = s2.HasFlag(ModulePartitionStatus.PartitionStatus2.AlarmsInMemory);
 
                 state.IsReady = !s1.HasFlag(ModulePartitionStatus.PartitionStatus1.Armed)
                     && (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.ReadyToArm)
@@ -367,28 +388,32 @@ namespace NeoHub.Services.Handlers
 
         private async Task PullZoneStatusAsync(string sessionId, int maxZones, CancellationToken ct)
         {
-            var config = _panelState.GetSession(sessionId)?.Configuration;
-            var zoneDefs = config?.ZoneDefinitions.Values;
-
-            var response = await RequestAsync<ModuleZoneStatus>(
-                sessionId,
-                new CommandRequestMessage
+            foreach (var request in ModuleZoneStatus.StatusRequests(maxZones))
+            {
+                _logger.LogInformation("Requesting initial zone status: start={Start}, count={Count}",
+                    request.ZoneStart, request.ZoneCount);
+                var response = await RequestAsync<ModuleZoneStatus>(sessionId,
+                    new CommandRequestMessage { Request = request }, ct);
+                if (response == null || response.ZoneStart != request.ZoneStart ||
+                    response.ZoneCount != request.ZoneCount)
                 {
-                    Request = new ModuleZoneStatus { ZoneStart = 1, ZoneCount = maxZones }
-                },
-                ct);
-
-            if (response == null)
-            {
-                _logger.LogWarning("Failed to get zone status");
-                return;
+                    _logger.LogWarning("Missing or mismatched zone response at {Start}: got start={Actual}, count={Count}",
+                        request.ZoneStart, response?.ZoneStart, response?.ZoneCount);
+                    return;
+                }
+                ApplyZoneStatus(sessionId, maxZones, response);
             }
+            _logger.LogInformation("Pulled initial status for {Count} zones", maxZones);
+        }
 
-            for (int i = 0; i < response.ZoneStatusBytes.Length; i++)
+        private void ApplyZoneStatus(string sessionId, int maxZones, ModuleZoneStatus response)
+        {
+            var zoneDefs = _panelState.GetSession(sessionId)?.Configuration?.ZoneDefinitions.Values;
+            _logger.LogInformation("Zone status: start={Start}, count={Count}, size={Size}, bytes={Bytes}",
+                response.ZoneStart, response.ZoneCount, response.StatusSizeInBytes, response.ZoneStatusBytes.Length);
+            foreach (var (zoneNumber, status) in response.DecodeZones(maxZones))
             {
-                var zoneNumber = (byte)(response.ZoneStart + i);
                 var zoneIndex = zoneNumber - 1;
-                var status = response.ZoneStatusBytes[i];
 
                 // Skip null zones when config data is available
                 if (zoneDefs is not null
@@ -399,6 +424,9 @@ namespace NeoHub.Services.Handlers
                 var zone = _panelState.GetZone(sessionId, zoneNumber)
                     ?? new ZoneState { ZoneNumber = zoneNumber };
 
+                zone.InAlarm = status.HasFlag(ModuleZoneStatus.ZoneStatusEnum.Alarm);
+                zone.AlarmMemory = status.HasFlag(ModuleZoneStatus.ZoneStatusEnum.AlarmMemory);
+                zone.IsLowBattery = status.HasFlag(ModuleZoneStatus.ZoneStatusEnum.LowBattery);
                 zone.IsOpen = status.HasFlag(ModuleZoneStatus.ZoneStatusEnum.Open);
                 zone.IsFaulted = status.HasFlag(ModuleZoneStatus.ZoneStatusEnum.Fault);
                 zone.IsTampered = status.HasFlag(ModuleZoneStatus.ZoneStatusEnum.Tamper);
@@ -412,8 +440,6 @@ namespace NeoHub.Services.Handlers
                 _panelState.UpdateZone(sessionId, zone);
             }
 
-            _logger.LogInformation("Pulled initial status for {Count} zones",
-                response.ZoneStatusBytes.Length);
         }
 
         private async Task<T?> RequestAsync<T>(string sessionId, IMessageData request, CancellationToken ct)
@@ -425,6 +451,7 @@ namespace NeoHub.Services.Handlers
                 MessageData = request
             }, ct);
 
+            ct.ThrowIfCancellationRequested();
             if (!response.Success)
             {
                 _logger.LogWarning("Command {Command} failed: {Error}",

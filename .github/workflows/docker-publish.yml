@@ -1,19 +1,10 @@
 name: Build and Publish Docker Image
 
 on:
-  push:
-    branches: [ master, main ]
-    # Do not re-trigger when the workflow commits the Home Assistant app version
-    # bump below (that commit only touches these paths).
-    paths-ignore:
-      - 'homeassistant-app/**'
-      - 'repository.yaml'
   workflow_dispatch:
 
 env:
   REGISTRY_GHCR: ghcr.io
-  # Replace 'your-dockerhub-username' with your actual Docker Hub ID
-  DOCKERHUB_REPO: brianhumlicek/${{ github.event.repository.name }}
 
 jobs:
   build-and-push:
@@ -40,28 +31,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 2. Login to Docker Hub (Add your secrets first!)
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # 3. Extract metadata for BOTH registries
       - name: Extract metadata (tags, labels)
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: |
             ${{ env.REGISTRY_GHCR }}/${{ github.repository }}
-            ${{ env.DOCKERHUB_REPO }}
           tags: |
             type=ref,event=branch
             type=sha
             type=raw,value=${{ github.run_number }}
             type=raw,value=latest,enable={{is_default_branch}}
 
-      # 4. Build once and push to both
+      # Publish the fork image to GHCR.
       - name: Build and push Docker image
         uses: docker/build-push-action@v5
         with:
@@ -91,19 +73,18 @@ jobs:
             gh release create "$VERSION" \
               --title "Build $VERSION" \
               --target "${{ github.sha }}" \
-              --notes "NeoHub build $VERSION (${{ github.sha }})" \
+              --notes "NeoHubPro build $VERSION (${{ github.sha }})" \
               --latest
           fi
 
       # 6. Point the Home Assistant app at the image just published and bump its
-      #    version to match the build number. The paths-ignore filter above keeps
-      #    this commit from triggering another build; [skip ci] is a backstop.
+      #    version to match the build number. This workflow runs only on manual dispatch.
       - name: Update Home Assistant app to this build
         if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
           VERSION="${{ github.run_number }}"
-          IMAGE="ghcr.io/brianhumlicek/neohub:${VERSION}"
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}"
           sed -i -E "s|^version: \".*\"|version: \"${VERSION}\"|" homeassistant-app/config.yaml
           sed -i -E "s|^  NEOHUB_IMAGE: \".*\"|  NEOHUB_IMAGE: \"${IMAGE}\"|" homeassistant-app/build.yaml
           if git diff --quiet; then

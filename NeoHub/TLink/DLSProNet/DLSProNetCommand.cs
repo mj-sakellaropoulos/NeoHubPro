@@ -14,14 +14,11 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-namespace DSC.TLink.DLSProNet
+namespace DSC.TLink.DLSProNet;
+
+internal enum DLSProNetCommand : byte
 {
-	internal enum DLSProNetCommand : ushort
-	{
-		// Assembly: Tyco.TSP.Communications.TLink, Version=1.0.0.0, Culture=neutral, PublicKeyToken=8f1b6268456057e5
-		// Type: Tyco.TSP.Communications.TLink.TLLegacyInstructionBuilder
-		// Method BuildNOPInstruction
-		NOP = 0xE006,
-		ACK = 0x0004
-	}
+    Access = 0x22, Ack = 0x50, Error = 0x51, End = 0x54,
+    Read = 0x92, Info = 0x94,
+    Counters = 0xE1, CountersReply = 0xE2, Records = 0xE3, RecordsReply = 0xE4
 }

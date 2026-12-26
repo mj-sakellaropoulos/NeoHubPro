@@ -58,21 +58,37 @@ namespace DSC.TLink.ITv2.MediatR
                     };
                 }
 
+                if (request.MessageData is (KeypadMonitorCommand or VirtualZoneWrite or KeypadBanner or KeypadBuzzer or SectionWrite or SectionRead or EventBufferInfoRequest or SingleEventRequest or EventsByNumber or EventsByTime) && result.Value is CommandError nack)
+                    return new SessionResponse { Success = false, ErrorMessage = $"{request.MessageData.GetType().Name} rejected ({nack.NackCode})." };
+
                 if (result.Value is CommandResponse { ResponseCode: not CommandResponseCode.Success } errorResponse)
                 {
-                    _logger.LogWarning("Panel rejected command: [{Code}] {Description}",
-                        errorResponse.ResponseCode, errorResponse.ResponseCode.Description());
-
-                    return new SessionResponse
+                    if (request.MessageData is KeypadMonitorCommand keypad)
                     {
-                        Success = false,
-                        ErrorMessage = errorResponse.ResponseCode.Description(),
-                    };
+                        var code = (byte)errorResponse.ResponseCode;
+                        var reason = KeypadMonitorCommand.Rejection(code);
+                        _logger.LogWarning("Keypad {Number}, partition {Partition}, mode {Mode} rejected (0x{Code:X2}): {Reason}",
+                            keypad.Keypad, keypad.Partition, keypad.Mode, code, reason);
+                        return new SessionResponse { Success = false, ErrorMessage = reason };
+                    }
+                    var description = errorResponse.ResponseCode.Description();
+                    var detail = $"{request.MessageData.GetType().Name} rejected (0x{(byte)errorResponse.ResponseCode:X2})";
+                    if (request.MessageData is KeypadBanner)
+                    {
+                        if ((byte)errorResponse.ResponseCode == 1)
+                            detail += " · Check the target partition and enrolled keypad number.";
+                        else if ((byte)errorResponse.ResponseCode == 5)
+                            detail += " · Check text format. Try UTF-8.";
+                    }
+                    else if (Enum.IsDefined(errorResponse.ResponseCode)) detail += $": {description}";
+                    _logger.LogWarning("{Rejection}", detail);
+                    return new SessionResponse { Success = false, PanelResponseCode = (byte)errorResponse.ResponseCode, ErrorMessage = detail };
                 }
 
                 return new SessionResponse
                 {
                     Success = true,
+                    PanelResponseCode = result.Value is CommandResponse ack ? (byte)ack.ResponseCode : null,
                     MessageData = result.Value
                 };
             }

@@ -67,9 +67,15 @@ namespace NeoHub
 
             // Application services
             builder.Services.AddSingleton<IPanelStateService, PanelStateService>();
+            builder.Services.AddHostedService<AlarmStatusMonitor>();
+            builder.Services.AddHostedService<DevicePoller>();
             builder.Services.AddSingleton<IPanelCommandService, PanelCommandService>();
             builder.Services.AddSingleton<IPanelUserService, PanelUserService>();
             builder.Services.AddSingleton<IPanelUserListFileService, PanelUserListFileService>();
+            builder.Services.AddSingleton<PanelControlsService>();
+            builder.Services.AddSingleton<IPanelOutputService>(sp => sp.GetRequiredService<PanelControlsService>());
+            builder.Services.AddSingleton<DSC.TLink.DLSProNet.DLSProNetAPI>();
+            builder.Services.AddSingleton<DlsProfiles>();
             builder.Services.AddSingleton<IPanelConfigurationService, PanelConfigurationService>();
             builder.Services.AddSingleton<IPanelConfigFileService, PanelConfigFileService>();
             builder.Services.AddSingleton<IPanelAccessCodeService, PanelAccessCodeService>();
@@ -129,6 +135,35 @@ namespace NeoHub
                 app.UseHsts();
             }
 
+            // Allow only the compact keypad to be embedded by the configured HA frontend.
+            var keypadOrigins = new List<string> { "'self'" };
+            foreach (var value in (app.Configuration["Keypad:FrameOrigins"] ??
+                "http://127.0.0.1:8123 http://localhost:8123").Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (!Uri.TryCreate(value, UriKind.Absolute, out var origin) ||
+                    origin.Scheme is not ("http" or "https") || origin.UserInfo.Length != 0 ||
+                    origin.PathAndQuery != "/" || origin.Fragment.Length != 0)
+                    throw new InvalidOperationException("Keypad:FrameOrigins must contain space-separated HTTP(S) origins.");
+                keypadOrigins.Add(origin.GetLeftPart(UriPartial.Authority));
+            }
+            app.Use(async (context, next) =>
+            {
+                if (context.Request.Path.StartsWithSegments("/keypad/card"))
+                {
+                    context.Response.OnStarting(() =>
+                    {
+                        if (context.GetEndpoint()?.Metadata.GetMetadata<Microsoft.AspNetCore.Components.Endpoints.ComponentTypeMetadata>()
+                            ?.Type == typeof(NeoHub.Components.Pages.KeypadCard))
+                        {
+                            context.Response.Headers.Remove("X-Frame-Options");
+                            context.Response.Headers.Append("Content-Security-Policy",
+                                "frame-ancestors " + string.Join(" ", keypadOrigins));
+                        }
+                        return Task.CompletedTask;
+                    });
+                }
+                await next();
+            });
             app.UseHttpsRedirection();
             app.UseStaticFiles();
             app.UseAntiforgery();

@@ -86,7 +86,7 @@
                             <MudGrid Spacing="2">
                                 <MudItem xs="12" sm="6">
                                     <MudTextField T="string"
-                                                  Label="Session ID"
+                                                  Label="Integration number (Session ID)"
                                                   Value="@conn.SessionId"
                                                   ReadOnly="true"
                                                   HelperText="Integration Identification Number [851][422]"
@@ -169,11 +169,23 @@
                                                   Margin="Margin.Dense"
                                                   InputType="InputType.Password" />
                                 </MudItem>
+                                <MudItem xs="12" sm="6">
+                                    <MudSwitch T="bool" @bind-Value="conn.AutoStartKeypad" Color="Color.Primary">
+                                        Start keypad emulator after initialization (P1 · K1)
+                                    </MudSwitch>
+                                </MudItem>
+                                <MudItem xs="12" sm="6">
+                                    <MudNumericField T="int" Label="Device inventory interval (minutes)"
+                                                     @bind-Value="conn.DevicePollMinutes" Min="0" Max="10080"
+                                                     HelperText="Uses installer code. Set 0 for startup only."
+                                                     Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                </MudItem>
                             </MudGrid>
+                            <DlsConnectionEditor @key="conn.SessionId" @ref="dlsEditor" Integration="@conn.SessionId" Profile="@conn.Dls" />
                             <MudStack Row="true" Spacing="2" Class="mt-3">
                                 <MudButton Variant="Variant.Filled"
                                            Color="Color.Primary"
-                                           OnClick="SaveSettingsAsync"
+                                           OnClick="() => SaveSettingsAsync(conn)"
                                            Disabled="@saving">
                                     @if (saving)
                                     {
@@ -252,7 +264,9 @@
     private string? expandedSettings;
     private string? expandedLogs;
     private bool saving;
+    private DlsConnectionEditor? dlsEditor;
     private Timer? _refreshTimer;
+    private IDisposable? settingsSubscription;
     private bool _disposed;
 
     protected override void OnInitialized()
@@ -260,6 +274,7 @@
         RefreshData();
         if (!string.IsNullOrEmpty(ExpandSessionId))
             expandedSettings = ExpandSessionId;
+        settingsSubscription = ConnectionSettings.OnChange(_ => OnSessionsChanged());
         SessionMonitor.SessionsChanged += OnSessionsChanged;
         PanelState.SessionStateChanged += OnStateChanged;
         UpdateRefreshTimer();
@@ -357,17 +372,24 @@
         RefreshData();
     }
 
-    private async Task SaveSettingsAsync()
+    private async Task SaveSettingsAsync(ConnectionSettings conn)
     {
+        if (saving || dlsEditor is not { } editor || editor.Integration != conn.SessionId) return;
         saving = true;
+        var previous = conn.Dls;
         try
         {
-            await PersistenceService.SaveSettingsAsync(
-                typeof(PanelConnectionsSettings), ConnectionSettings.CurrentValue);
+            var settings = ConnectionSettings.CurrentValue;
+            if (!ReferenceEquals(settings.FindBySessionId(conn.SessionId), conn))
+                throw new InvalidOperationException("Connection settings changed. Reopen the panel before saving.");
+            conn.Dls = editor.Build();
+            await PersistenceService.SaveSettingsAsync(typeof(PanelConnectionsSettings), settings);
+            editor.ClearInputs();
             Snackbar.Add("Connection settings saved", Severity.Success);
         }
         catch (Exception ex)
         {
+            conn.Dls = previous;
             Snackbar.Add($"Failed to save: {ex.Message}", Severity.Error);
         }
         finally
@@ -460,6 +482,7 @@
     public void Dispose()
     {
         _disposed = true;
+        settingsSubscription?.Dispose();
         _refreshTimer?.Dispose();
         SessionMonitor.SessionsChanged -= OnSessionsChanged;
         PanelState.SessionStateChanged -= OnStateChanged;

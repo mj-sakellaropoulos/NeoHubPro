@@ -30,3 +30,11 @@ repository.yaml
 !.git/config
 !.git/packed-refs
 !.git/refs/heads/**
+**/persist
+**/dls-keys
+**/dev-cache
+**/.env*
+**/*.pcap*
+**/*.log
+**/events.json
+**/AGENTS.md

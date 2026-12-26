@@ -1,4 +1,4 @@
-﻿// DSC TLink - a communications library for DSC Powerseries NEO alarm panels
+// DSC TLink - a communications library for DSC Powerseries NEO alarm panels
 // Copyright (C) 2024 Brian Humlicek
 //
 // This program is free software: you can redistribute it and/or modify
@@ -74,6 +74,8 @@ namespace DSC.TLink.ITv2.Enumerations
 	}
     internal static class CommandResponseCodeExtensions
     {
-        public static string Description(this CommandResponseCode responseCode) => EnumExtensions.GetMemberDescription(responseCode);
+        public static string Description(this CommandResponseCode responseCode) => Enum.IsDefined(responseCode)
+            ? EnumExtensions.GetMemberDescription(responseCode)
+            : $"Unrecognized panel response 0x{(byte)responseCode:X2}";
     }
 }

@@ -60,6 +60,7 @@ namespace NeoHub.Services.Handlers
             partition.LastUpdated = notification.ReceivedAt;
 
             _service.UpdatePartition(sessionId, partition);
+            _service.GetSession(sessionId)?.RequestAlarmCheck();
 
             return Task.CompletedTask;
         }

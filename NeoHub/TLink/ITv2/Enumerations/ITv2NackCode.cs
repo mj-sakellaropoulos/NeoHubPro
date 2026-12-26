@@ -16,7 +16,7 @@
 
 namespace DSC.TLink.ITv2.Enumerations
 {
-	internal enum ITv2NackCode : byte	//ITv2InstructionHelper CheckForNack
+	internal enum ITv2NackCode : byte
 	{
 		UnknownError,
 		InvalidCommandLength = 1,

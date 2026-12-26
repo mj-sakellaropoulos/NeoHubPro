@@ -24,6 +24,8 @@ namespace NeoHub.Services
         void OnConfigurationComplete(string sessionId);
 
         // Events
+        event Action<string>? PgmsChanged;
+        event Action<string>? VirtualZonesChanged;
         event EventHandler<SessionStateChangedEventArgs>? SessionStateChanged;
         event EventHandler<PartitionStateChangedEventArgs>? PartitionStateChanged;
         event EventHandler<ZoneStateChangedEventArgs>? ZoneStateChanged;

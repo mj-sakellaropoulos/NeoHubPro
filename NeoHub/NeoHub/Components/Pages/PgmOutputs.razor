@@ -1,0 +1,130 @@
+@using NeoHub.Services
+@using NeoHub.Services.Models
+@inject PanelControlsService Controls
+@implements IDisposable
+
+<MudStack Spacing="3" Class="pa-3">
+    <MudText Typo="Typo.h6">Command outputs</MudText>
+    <MudText Typo="Typo.body2">On and Off operate every PGM assigned to that partition and output. Status comes from panel reports. Set the default access code in Connections if required.</MudText>
+    @if (Panel.Pgms.DiscoveryWarning is string warning)
+    {
+        <MudAlert Severity="Severity.Warning">@warning</MudAlert>
+    }
+    <MudTable T="PgmChannel" Items="@Panel.Pgms.Channels(Panel.MaxPartitions)" Dense Hover Elevation="0">
+        <HeaderContent>
+            <MudTh>Partition</MudTh><MudTh>Output</MudTh><MudTh>PGMs</MudTh><MudTh>Reported</MudTh><MudTh>Control</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="Partition">@context.PartitionNumber</MudTd>
+            <MudTd DataLabel="Output">@context.Output</MudTd>
+            <MudTd DataLabel="PGMs">@string.Join(", ", context.Slots)</MudTd>
+            <MudTd DataLabel="Reported">@(context.Active is bool on ? on ? "On" : "Off" : "Unknown")</MudTd>
+            <MudTd DataLabel="Control">
+                <MudButton Disabled="busy" Color="Color.Primary" OnClick="() => Set(context, true)">On</MudButton>
+                <MudButton Disabled="busy" OnClick="() => Set(context, false)">Off</MudButton>
+            </MudTd>
+        </RowTemplate>
+        <NoRecordsContent><MudText>No command outputs loaded. Read a PGM and check its type and partition assignment.</MudText></NoRecordsContent>
+    </MudTable>
+    @if (busy) { <MudProgressLinear Indeterminate Color="Color.Primary" /> }
+    @if (notice != null) { <MudAlert Severity="Severity.Info">@notice</MudAlert> }
+    <MudText Typo="Typo.h6">PGM programming</MudText>
+    <MudStack Row AlignItems="AlignItems.Center">
+        <MudNumericField T="int" Label="PGM number" @bind-Value="number" Min="1" Max="356" Disabled="busy" Variant="Variant.Outlined" Margin="Margin.Dense" />
+        <MudButton OnClick="() => Read(number)" Disabled="busy" Variant="Variant.Outlined">Read PGM</MudButton>
+    </MudStack>
+    @if (selected is { } slot && slot.Number == number)
+    {
+        <MudAlert Severity="Severity.Warning">Each save writes directly to PGM @number. Changing its type may reset attributes or operate connected equipment.</MudAlert>
+        <MudStack Row AlignItems="AlignItems.Center">
+            <MudNumericField T="int" Label="Type [009]" HelperText="000 disables the PGM. 121–124 select command outputs 1–4." @bind-Value="type" Min="0" Max="255" Disabled="busy" Variant="Variant.Outlined" />
+            <MudButton OnClick="() => Configure(9, type)" Disabled="@(busy || type == slot.Type)" Color="Color.Primary">Save type</MudButton>
+        </MudStack>
+        @if (slot.Output != 0 && type == slot.Type)
+        {
+            <MudText Typo="Typo.subtitle2">Partitions [007]</MudText>
+            <MudStack Row Wrap="Wrap.Wrap">
+                @foreach (var index in Enumerable.Range(1, Math.Min(Panel.MaxPartitions, slot.Width * 8)))
+                {
+                    uint bit = 1u << (index - 1);
+                    <MudCheckBox T="bool" Disabled="busy" Label="@($"P{index}")" Value="@((mask & bit) != 0)" ValueChanged="v => mask = v ? mask | bit : mask & ~bit" />
+                }
+                <MudButton OnClick="() => Configure(7, unchecked((int)mask))" Disabled="@(busy || mask == slot.Mask)" Color="Color.Primary">Save partitions</MudButton>
+            </MudStack>
+            @if (priorFlags is byte original)
+            {
+                <MudText Typo="Typo.subtitle2">Command output attributes [010]</MudText>
+                <MudStack Row Wrap="Wrap.Wrap">
+                    @foreach (var item in new[] { (1, "True output (off = inverted)"), (2, "Timed (off = latched)"), (4, "Require access code") })
+                    {
+                        <MudCheckBox T="bool" Label="@item.Item2" Disabled="busy" Value="@((flags & item.Item1) != 0)"
+                                     ValueChanged="v => flags = v ? flags | item.Item1 : flags & ~item.Item1" />
+                    }
+                    <MudButton OnClick="() => Configure(10, flags)" Disabled="@(busy || flags == (original & 7))" Color="Color.Primary">Save attributes</MudButton>
+                </MudStack>
+            }
+            else { <MudText>Attributes unavailable for this slot.</MudText> }
+        }
+    }
+    <MudTable T="PgmSlot" Items="@Panel.Pgms.Slots" Dense Hover Elevation="0" FixedHeader Height="340px">
+        <HeaderContent><MudTh>PGM</MudTh><MudTh>Type</MudTh><MudTh>Partitions</MudTh><MudTh /></HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="PGM">@context.Number</MudTd>
+            <MudTd DataLabel="Type">@(context.Type == 0 ? "Disabled" : context.Output > 0 ? $"Command output {context.Output} ({context.Type})" : $"{context.Type:000}")</MudTd>
+            <MudTd DataLabel="Partitions">@string.Join(", ", Enumerable.Range(1, Panel.MaxPartitions).Where(context.Includes))</MudTd>
+            <MudTd><MudButton Disabled="busy" OnClick="() => Read(context.Number)">Read &amp; edit</MudButton></MudTd>
+        </RowTemplate>
+    </MudTable>
+</MudStack>
+
+@code {
+    [Parameter, EditorRequired] public SessionState Panel { get; set; } = default!;
+    [Parameter] public string InstallerCode { get; set; } = "";
+    private PgmSlot? selected;
+    private int number = 1, type, flags;
+    private uint mask;
+    private byte? priorFlags;
+    private string? notice;
+    private bool busy;
+    protected override void OnInitialized() => Panel.Pgms.Changed += Refresh;
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+    public void Dispose() => Panel.Pgms.Changed -= Refresh;
+
+    private Task Read(int n)
+    {
+        number = n;
+        return Configure(0, 0);
+    }
+
+    private async Task Configure(int section, int value)
+    {
+        if (busy) return;
+        busy = true;
+        var expected = selected;
+        selected = null;
+        try
+        {
+            notice = await Controls.ConfigurePgm(Panel, InstallerCode, number, expected, section, value, (slot, attributes) =>
+            {
+                selected = slot;
+                type = slot.Type;
+                mask = slot.Mask;
+                priorFlags = attributes;
+                flags = attributes.GetValueOrDefault() & 7;
+            }, priorFlags);
+        }
+        finally { busy = false; }
+    }
+
+    private async Task Set(PgmChannel channel, bool on)
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            var result = await Controls.SetPgmAsync(Panel, channel.PartitionNumber, channel.Output, channel.Slots, on);
+            notice = result.Success ? "Command accepted. Check the reported state." : result.ErrorMessage;
+        }
+        finally { busy = false; }
+    }
+}

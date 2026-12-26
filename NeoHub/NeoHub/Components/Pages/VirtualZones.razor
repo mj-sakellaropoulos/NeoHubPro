@@ -1,0 +1,132 @@
+@using NeoHub.Services
+@using NeoHub.Services.Models
+@using DSC.TLink.ITv2.Messages
+@inject PanelControlsService Controls
+@inject IPanelStateService Panels
+@implements IDisposable
+
+<div class="actions">
+    <MudButton Disabled="busy" Variant="Variant.Outlined" OnClick="ReadAll">Read mappings</MudButton>
+    <MudButton Disabled="busy" Variant="Variant.Outlined" OnClick="Refresh">Refresh status</MudButton>
+    <span role="status">@(busy ? "Waiting for panel…" : notice)</span>
+</div>
+<p>Open, tamper, fault and low battery use the latest panel report. AC trouble and masked use the last accepted write. A dash means unknown.</p>
+<p class="mb-3"><strong>Send writes all six flags and may trigger an alarm.</strong> Unknown flags default to off. Mapping changes require installer access.</p>
+<div style="overflow-x:auto">
+<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="max-height:70vh">
+<thead><tr><th>Slot</th><th>Panel zone</th><th>Mapping</th>
+@foreach (var column in Columns) { <th>@column.Name</th> }
+<th>Status</th></tr></thead>
+<tbody>
+@foreach (var slot in Enumerable.Range(1,32))
+{
+    var mapped = Panel.VirtualZones.Mapping(slot);
+    var zone = mapped is > 0 ? Panels.GetZone(Panel.SessionId,(byte)mapped.Value) : null;
+    var sent = Panel.VirtualZones.LastSent(slot);
+    var draft = edits.GetValueOrDefault(slot);
+    var pending = draft != null && draft.Mapping == mapped;
+    var current = Values(zone,sent);
+    <tr @key="slot">
+        <td>@slot.ToString("00")</td>
+        <td>
+        @if (editing == slot)
+        {
+            <MudSelect T="int" Label="@($"Zone for slot {slot}")" @bind-Value="target" Disabled="@busy" Margin="Margin.Dense" Variant="Variant.Outlined" Style="min-width:210px">
+                <MudSelectItem T="int" Value="0">Unassigned</MudSelectItem>
+                @foreach (var n in Enumerable.Range(1,Math.Min(255,(int)Panel.MaxZones)))
+                {
+                    <MudSelectItem T="int" Value="@n">@n.ToString("000") · @(Panels.GetZone(Panel.SessionId,(byte)n)?.DisplayName ?? "Unused")</MudSelectItem>
+                }
+            </MudSelect>
+        }
+        else { @(mapped switch { null => "Unknown", 0 => "Unassigned", _ => $"{mapped:000} · {zone?.DisplayName ?? "Unused"}" }) }
+        </td>
+        <td>
+        @if (editing == slot)
+        {
+            <MudButton Size="Size.Small" Color="Color.Primary" Disabled="@(busy || target == original)" OnClick="() => Map(slot, original, target)">Save</MudButton>
+            <MudButton Size="Size.Small" Color="Color.Primary" Disabled="@busy" OnClick="() => editing = 0">Cancel</MudButton>
+        }
+        else
+        {
+            <MudButton Size="Size.Small" Color="Color.Primary" Disabled="@busy" OnClick="() => Map(slot,null,null)">Read</MudButton>
+            <MudButton Size="Size.Small" Color="Color.Primary" Disabled="@(busy || mapped == null)" OnClick="() => Begin(slot,mapped!.Value)">Edit</MudButton>
+        }
+        </td>
+        @foreach (var column in Columns)
+        {
+            var unknown = !pending && (column.Flag >= VirtualZoneFlags.AcTrouble ? sent == null : zone?.IsLowBattery == null && sent == null);
+            var value = pending ? draft!.Flags : current;
+            <td>
+                <MudCheckBox T="bool?" Dense="true" Color="Color.Primary" aria-label="@($"Slot {slot} {column.Name}")"
+                             Disabled="@(busy || mapped is null or 0 || editing == slot)"
+                             Value="@(unknown ? (bool?)null : value.HasFlag(column.Flag))"
+                             ValueChanged="@((bool? on) => Change(slot,mapped,value,column.Flag,on == true))" />
+            </td>
+        }
+        <td>
+            <MudButton Size="Size.Small" Color="Color.Primary" Disabled="@(busy || !pending || editing == slot)" OnClick="() => Send(slot,draft!)">Send</MudButton>
+            @if (pending) { <MudButton Size="Size.Small" Color="Color.Primary" Disabled="@busy" OnClick="() => edits.Remove(slot)">Reset</MudButton> }
+        </td>
+    </tr>
+}
+</tbody>
+</MudSimpleTable>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public SessionState Panel { get; set; } = default!;
+    [Parameter] public string InstallerCode { get; set; } = "";
+    private static readonly (string Name,VirtualZoneFlags Flag)[] Columns = [
+        ("Open",VirtualZoneFlags.Open), ("Tamper",VirtualZoneFlags.Tamper), ("Fault",VirtualZoneFlags.Fault),
+        ("Low battery",VirtualZoneFlags.LowBattery), ("AC trouble",VirtualZoneFlags.AcTrouble), ("Masked",VirtualZoneFlags.Masked)];
+    private record Draft(int? Mapping,VirtualZoneFlags Flags);
+    private readonly Dictionary<int,Draft> edits = [];
+    private bool busy;
+    private int editing,original,target;
+    private string notice = "";
+    protected override void OnInitialized()
+    {
+        Panels.ZoneStateChanged += Changed;
+        Panel.VirtualZones.MappingChanged += Mapped;
+    }
+    private void Mapped() => _ = InvokeAsync(() =>
+    {
+        foreach (var slot in edits.Keys.ToArray())
+            if (edits[slot].Mapping != Panel.VirtualZones.Mapping(slot)) edits.Remove(slot);
+        StateHasChanged();
+    });
+    private void Changed(object? sender, EventArgs e) => _ = InvokeAsync(StateHasChanged);
+    public void Dispose()
+    {
+        Panels.ZoneStateChanged -= Changed;
+        Panel.VirtualZones.MappingChanged -= Mapped;
+    }
+    internal static VirtualZoneFlags Values(ZoneState? z,VirtualZoneFlags? sent)
+        => VirtualZoneState.Values(z, sent);
+    private void Begin(int slot,int zone) { editing = slot; original = target = zone; }
+    private void Change(int slot,int? mapping,VirtualZoneFlags value,VirtualZoneFlags flag,bool on)
+        => edits[slot] = new(mapping,on ? value | flag : value & ~flag);
+    private async Task Run(Func<Task<string>> operation)
+    {
+        if (busy) return;
+        busy = true;
+        try { notice = await operation(); }
+        finally { busy = false; }
+    }
+    private Task Refresh() => Run(() => Controls.Refresh(Panel));
+    private Task ReadAll() => Map(1,null,null,true);
+    private Task Map(int slot,int? expected,int? next,bool all=false) => Run(async () =>
+    {
+        editing = 0;
+        var result = await Controls.Configure(Panel,slot,expected,next,InstallerCode,all);
+        if (all) edits.Clear(); else edits.Remove(slot);
+        return result.Message;
+    });
+    private Task Send(int slot,Draft draft) => Run(async () =>
+    {
+        var result = await Controls.WriteZone(Panel,slot,draft.Mapping,draft.Flags);
+        edits.Remove(slot);
+        return result;
+    });
+}

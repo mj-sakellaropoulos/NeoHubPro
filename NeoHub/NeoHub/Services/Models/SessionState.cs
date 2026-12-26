@@ -7,7 +7,17 @@ namespace NeoHub.Services.Models
     /// </summary>
     public class SessionState
     {
+        internal int AlarmRevision;
+        internal int CheckedAlarmRevision;
+        internal DateTime NextAlarmCheck;
+        internal bool RefreshAlarmZones;
+        internal void RequestAlarmCheck() => Interlocked.Increment(ref AlarmRevision);
         public required string SessionId { get; init; }
+        internal PanelEventLog EventLog { get; } = new();
+        internal VirtualZoneState VirtualZones { get; } = new();
+        internal volatile InventorySnapshot Inventory = new();
+        internal PgmState Pgms { get; } = new();
+        internal KeypadDisplay Keypad { get; } = new();
         public string Name => SessionId; // TODO: Allow friendly names
         public ConnectionPhase ConnectionPhase { get; set; }
         public int MaxZones { get; set; }
@@ -43,6 +53,7 @@ namespace NeoHub.Services.Models
         /// Serializes panel configuration operations (reads and writes).
         /// Prevents the initial handler pull and user-initiated operations from interleaving.
         /// </summary>
+        internal CancellationTokenSource Disconnected { get; } = new();
         public SemaphoreSlim ConfigLock { get; } = new(1, 1);
 
         /// <summary>

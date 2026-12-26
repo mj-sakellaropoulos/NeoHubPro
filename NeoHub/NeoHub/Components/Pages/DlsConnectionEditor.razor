@@ -1,0 +1,61 @@
+@using DSC.TLink.DLSProNet
+@using NeoHub.Services.Settings
+@inject DlsProfiles Profiles
+@inject IConfiguration Configuration
+
+<MudDivider Class="my-3" />
+<MudSwitch T="bool" @bind-Value="enabled" Color="Color.Primary" Label="DLS event history" />
+@if (enabled)
+{
+    <MudGrid Spacing="2">
+        <MudItem xs="12" sm="5">
+            <MudTextField T="string" Label="Panel IP address" @bind-Value="host" Variant="Variant.Outlined" Margin="Margin.Dense" />
+        </MudItem>
+        <MudItem xs="12" sm="2">
+            <MudNumericField T="int" Label="DLS port" Min="1" Max="65535" @bind-Value="port" Variant="Variant.Outlined" Margin="Margin.Dense" />
+        </MudItem>
+        <MudItem xs="12" sm="5">
+            <MudSelect T="DlsMode" Label="DLS driver" @bind-Value="mode" Variant="Variant.Outlined" Margin="Margin.Dense">
+                <MudSelectItem Value="DlsMode.HS3128">HS3128 · DLS5 (E1 / E3)</MudSelectItem>
+                <MudSelectItem Value="DlsMode.ProNet">DLSProNet (94 / 92) · experimental</MudSelectItem>
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="12" sm="4">
+            <MudTextField T="string" Label="DLS panel ID" @bind-Value="panelId" Placeholder="@Integration"
+                          HelperText="Leave blank to use the integration number." MaxLength="12" Variant="Variant.Outlined" Margin="Margin.Dense" />
+        </MudItem>
+        <MudItem xs="6" sm="4">
+            <MudTextField T="string" Label="TLink account" @bind-Value="account" InputType="InputType.Password" MaxLength="4"
+                          HelperText="@(Profile == null ? "4 hex digits" : "Saved · leave blank to keep")" Variant="Variant.Outlined" Margin="Margin.Dense" />
+        </MudItem>
+        <MudItem xs="6" sm="4">
+            <MudTextField T="string" Label="DLS access code" @bind-Value="access" InputType="InputType.Password" MaxLength="6"
+                          HelperText="@(Profile == null ? "6 hex digits" : "Saved · leave blank to keep")" Variant="Variant.Outlined" Margin="Margin.Dense" />
+        </MudItem>
+    </MudGrid>
+}
+else if (Profile != null)
+{
+    <MudAlert Severity="Severity.Warning">Saving will remove this panel's DLS settings and credentials.</MudAlert>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Integration { get; set; } = "";
+    [Parameter] public DlsProfile? Profile { get; set; }
+    private string? account, access, panelId;
+    private string host = "";
+    private int port;
+    private DlsMode mode;
+    private bool enabled;
+    protected override void OnInitialized()
+    {
+        enabled = Profile != null;
+        host = Profile?.Host ?? Configuration["Dls:Host"] ?? "";
+        port = Profile?.Port ?? Configuration.GetValue("Dls:Port",3062);
+        panelId = Profile?.PanelId;
+        mode = Profile?.Mode ?? DlsMode.HS3128;
+    }
+
+    public DlsProfile? Build() => enabled ? Profiles.Save(Integration, Profile, host, port, panelId, mode, account, access) : null;
+    public void ClearInputs() => account = access = null;
+}

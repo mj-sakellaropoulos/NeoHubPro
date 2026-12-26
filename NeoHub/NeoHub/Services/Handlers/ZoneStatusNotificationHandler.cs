@@ -45,6 +45,9 @@ namespace NeoHub.Services.Handlers
                 msg.ZoneNumber, zone.IsOpen ? "OPEN" : "CLOSED", string.Join(",", zone.Partitions));
 
             _service.UpdateZone(sessionId, zone);
+            if (zone.IsOpen && _service.GetSession(sessionId) is { } panel &&
+                panel.Partitions.Values.Any(p => p.IsArmed))
+                panel.RequestAlarmCheck();
 
             return Task.CompletedTask;
         }

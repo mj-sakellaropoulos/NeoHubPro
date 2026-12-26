@@ -52,6 +52,9 @@ public class ConnectionSettings
         Order = 0)]
     public string SessionId { get; set; } = "";
 
+    // Optional outbound DLS connection for this integration number.
+    public DSC.TLink.DLSProNet.DlsProfile? Dls { get; set; }
+
     /// <summary>
     /// Encryption type used by this panel connection.
     /// Populated automatically when a panel first connects.
@@ -132,6 +135,8 @@ public class ConnectionSettings
         Order = 10)]
     [Range(0, 256)]
     public int MaxZones { get; set; }
+    public bool AutoStartKeypad { get; set; } = true;
+    public int DevicePollMinutes { get; set; } = 60;
 
     /// <summary>
     /// Whether this connection has all required settings filled in.

@@ -15,6 +15,9 @@ namespace NeoHub.Services.Models
                 (not null, null) => DisplayNameLine1,
                 _ => $"Zone {ZoneNumber}"
             };
+        public bool? IsLowBattery { get; set; }
+        public bool? InAlarm { get; set; }
+        public bool? AlarmMemory { get; set; }
         public bool IsOpen { get; set; }
         public bool IsFaulted { get; set; }
         public bool IsTampered { get; set; }

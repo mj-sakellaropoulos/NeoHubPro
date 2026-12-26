@@ -11,6 +11,13 @@ namespace NeoHub.Api.WebSocket.Models
     [JsonDerivedType(typeof(ArmNightMessage), "arm_night")]
     [JsonDerivedType(typeof(DisarmMessage), "disarm")]
     [JsonDerivedType(typeof(BypassZoneMessage), "bypass_zone")]
+    [JsonDerivedType(typeof(SendBannerMessage), "send_banner")]
+    [JsonDerivedType(typeof(BuzzerMessage), "buzzer")]
+    [JsonDerivedType(typeof(CommandResultMessage), "command_result")]
+    [JsonDerivedType(typeof(SetPgmMessage), "set_pgm")]
+    [JsonDerivedType(typeof(PgmsUpdateMessage), "pgms_update")]
+    [JsonDerivedType(typeof(SetVirtualZoneMessage), "set_virtual_zone")]
+    [JsonDerivedType(typeof(VirtualZonesUpdateMessage), "virtual_zones_update")]
     [JsonDerivedType(typeof(FullStateMessage), "full_state")]
     [JsonDerivedType(typeof(PartitionUpdateMessage), "partition_update")]
     [JsonDerivedType(typeof(ZoneUpdateMessage), "zone_update")]
@@ -35,6 +42,7 @@ namespace NeoHub.Api.WebSocket.Models
 
     public record BypassZoneMessage : WebSocketMessage
     {
+        public string? RequestId { get; init; }
         public required string SessionId { get; init; }
         public required byte PartitionNumber { get; init; }
         public required byte ZoneNumber { get; init; }
@@ -47,8 +55,56 @@ namespace NeoHub.Api.WebSocket.Models
 
     #region Server → Client Messages
 
+    public abstract record KeypadCommandMessage : WebSocketMessage
+    {
+        public required string RequestId { get; init; }
+        public required string SessionId { get; init; }
+        public required int PartitionNumber { get; init; }
+        public int Keypad { get; init; } = 1;
+        public required int Duration { get; init; }
+    }
+
+    public record SendBannerMessage : KeypadCommandMessage
+    {
+        public string Route { get; init; } = "both";
+        public string Line1 { get; init; } = "";
+        public string Line2 { get; init; } = "";
+    }
+
+    public record BuzzerMessage : KeypadCommandMessage
+    {
+        public required int Pattern { get; init; }
+    }
+
+    public record CommandResultMessage(string RequestId, bool Success, string? Message) : WebSocketMessage;
+
+    public record SetPgmMessage : WebSocketMessage
+    {
+        public required string RequestId { get; init; }
+        public required string SessionId { get; init; }
+        public required int PartitionNumber { get; init; }
+        public required int Output { get; init; }
+        public required int[] Slots { get; init; }
+        public required bool On { get; init; }
+    }
+    public record PgmsUpdateMessage(string SessionId, NeoHub.Services.PgmChannel[] Pgms) : WebSocketMessage;
+
+    public record SetVirtualZoneMessage : WebSocketMessage
+    {
+        public required string RequestId { get; init; }
+        public required string SessionId { get; init; }
+        public required int Slot { get; init; }
+        public required int ZoneNumber { get; init; }
+        public required int Mask { get; init; }
+        public required int Values { get; init; }
+    }
+
+    public record VirtualZoneDto(int Slot, int ZoneNumber, string Name, int? Reported, int? LastSent);
+    public record VirtualZonesUpdateMessage(string SessionId, VirtualZoneDto[] VirtualZones) : WebSocketMessage;
+
     public record FullStateMessage : WebSocketMessage
     {
+        public string[] Capabilities { get; } = ["bypass_zone", "send_banner", "buzzer", "command_result", "set_virtual_zone", "set_pgm"];
         public required List<SessionDto> Sessions { get; init; }
     }
 
@@ -56,6 +112,8 @@ namespace NeoHub.Api.WebSocket.Models
     {
         public required string SessionId { get; init; }
         public required byte PartitionNumber { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? AlarmMemory { get; init; }
         public required PartitionStatus Status { get; init; }
     }
 
@@ -64,6 +122,10 @@ namespace NeoHub.Api.WebSocket.Models
         public required string SessionId { get; init; }
         public required byte ZoneNumber { get; init; }
         public required bool Open { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? InAlarm { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? AlarmMemory { get; init; }
         public required bool Bypassed { get; init; }
     }
 
@@ -81,6 +143,8 @@ namespace NeoHub.Api.WebSocket.Models
         public required string SessionId { get; init; }
         public required string Name { get; init; }
         public required List<PartitionDto> Partitions { get; init; }
+        public NeoHub.Services.PgmChannel[] Pgms { get; init; } = [];
+        public VirtualZoneDto[] VirtualZones { get; init; } = [];
         public required List<ZoneDto> Zones { get; init; }
     }
 
@@ -88,6 +152,8 @@ namespace NeoHub.Api.WebSocket.Models
     {
         public required byte PartitionNumber { get; init; }
         public required string Name { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? AlarmMemory { get; init; }
         public required PartitionStatus Status { get; init; }
     }
 
@@ -97,6 +163,10 @@ namespace NeoHub.Api.WebSocket.Models
         public required string Name { get; init; }
         public required string DeviceClass { get; init; }
         public required bool Open { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? InAlarm { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? AlarmMemory { get; init; }
         public required bool Bypassed { get; init; }
         public required List<byte> Partitions { get; init; }
     }

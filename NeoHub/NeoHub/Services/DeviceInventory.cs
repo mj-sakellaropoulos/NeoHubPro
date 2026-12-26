@@ -1,0 +1,142 @@
+using DSC.TLink.ITv2.MediatR;
+using DSC.TLink.ITv2.Messages;
+using MediatR;
+using Microsoft.Extensions.Options;
+using NeoHub.Services.Models;
+using NeoHub.Services.PanelConfiguration;
+using NeoHub.Services.Settings;
+
+namespace NeoHub.Services;
+
+internal record EnrolledDevice(int Section, int Address, string Type, int Slot, string Record);
+internal record InventorySnapshot
+{
+    public DateTime? Attempt { get; init; }
+    public DateTime? Completed { get; init; }
+    public EnrolledDevice[] Devices { get; init; } = [];
+    public string[] Issues { get; init; } = [];
+    public bool Reading { get; init; }
+}
+
+internal static class DeviceInventory
+{
+    // HS3128 enrollment ranges. The third word is the
+    // enrollment index, not the interactive [903] confirmation menu.
+    private record Group(int Section, int First, int Count, string Type);
+    private static readonly Group[] Groups =
+    [
+        new(903, 1, 16, "Keypad"), new(903, 101, 15, "Zone expander"),
+        new(903, 201, 16, "Output module"), new(903, 301, 15, "8 I/O expander"),
+        new(903, 461, 1, "Module"), new(903, 481, 1, "Module"),
+        new(903, 501, 4, "Power supply"), new(903, 521, 4, "High-current output"),
+        new(903, 551, 4, "3 A power supply"), new(903, 601, 8, "Corbus repeater"),
+        new(804, 1, 248, "Wireless zone"), new(804, 521, 8, "Repeater"),
+        new(804, 551, 16, "Siren"), new(804, 601, 32, "Wireless key"),
+        new(804, 701, 16, "Wireless keypad")
+    ];
+
+    internal static async Task ReadAsync(SessionState panel, SendSectionRead send, ILogger log, CancellationToken ct)
+    {
+        var previous = panel.Inventory;
+        panel.Inventory = previous with { Reading = true };
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var rows = new List<EnrolledDevice>();
+        var issues = new List<string>();
+        try
+        {
+            foreach (var group in Groups)
+            {
+                var total = group.Section == 804 && group.First == 1 ? Math.Min(group.Count, panel.MaxZones) : group.Count;
+                int width = group.Section == 804 ? 8 : 4;
+                for (int offset = 0; offset < total;)
+                {
+                    var count = (byte)Math.Min(29, total - offset);
+                    ushort[] address = [(ushort)group.Section, 0, (ushort)(group.First + offset)];
+                    deadline.Token.ThrowIfCancellationRequested();
+                    var response = await send(new SectionRead { SectionAddress = address, Count = count }, deadline.Token);
+                    deadline.Token.ThrowIfCancellationRequested();
+                    if (response is not { Module: null, Index: 0 } || !response.SectionAddress.SequenceEqual(address)
+                        || response.Count != count || response.SectionData.Length != width * count)
+                    {
+                        var detail = response == null ? "no response or rejected"
+                            : $"received [{string.Join("][", response.SectionAddress)}], count {response.Count}, {response.SectionData.Length} bytes";
+                        var issue = $"[{group.Section}][000][{address[2]:000}] × {count} — {detail}";
+                        issues.Add(issue);
+                        log.LogWarning("Device inventory: {Issue}", issue);
+                        break;
+                    }
+                    for (int i = 0; i < count; i++)
+                    {
+                        var raw = response.SectionData[(i * width)..((i + 1) * width)];
+                        if (raw.All(b => b == 0) || raw.All(b => b == 255)) continue;
+                        rows.Add(new(group.Section, address[2] + i, group.Type, offset + i + 1, Convert.ToHexString(raw)));
+                    }
+                    offset += count;
+                }
+            }
+            panel.Inventory = new() { Attempt = DateTime.UtcNow, Completed = DateTime.UtcNow,
+                Devices = rows.ToArray(), Issues = issues.ToArray() };
+            log.LogInformation("Device inventory returned {Count} records, {Errors} incomplete groups", rows.Count, issues.Count);
+        }
+        catch (Exception ex)
+        {
+            panel.Inventory = previous with { Attempt = DateTime.UtcNow, Issues = ["Inventory interrupted. Previous results retained."] };
+            ct.ThrowIfCancellationRequested();
+            log.LogWarning(ex, "Device inventory interrupted");
+        }
+    }
+}
+
+internal sealed class DevicePoller(IPanelStateService panels, IPanelConfigurationService config,
+    IOptionsMonitor<PanelConnectionsSettings> settings, IMediator mediator, ILogger<DevicePoller> log) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stop)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        while (await timer.WaitForNextTickAsync(stop))
+            await Task.WhenAll(panels.GetAllSessions().Values.Select(panel => Poll(panel, stop)));
+    }
+
+    private async Task Poll(SessionState panel, CancellationToken stop)
+    {
+        try
+        {
+            var id = panel.SessionId;
+            var options = settings.CurrentValue.FindBySessionId(id);
+            if (options == null || options.DevicePollMinutes <= 0 || string.IsNullOrWhiteSpace(options.InstallerCode)
+                || !panel.IsInitialized || panel.ConnectionPhase != ConnectionPhase.Connected
+                || panel.IsInProgrammingMode || panel.Inventory.Reading
+                || panel.Inventory.Attempt?.AddMinutes(Math.Min(options.DevicePollMinutes, 10080)) > DateTime.UtcNow
+                || !panel.Partitions.Values.Any(p => p.Status == PartitionStatus.Disarmed)
+                || panel.Partitions.Values.Any(p => p.ExitDelayActive || p.Status is not (PartitionStatus.Disarmed or PartitionStatus.Unknown))
+                || !panel.ConfigLock.Wait(0)) return;
+            try
+            {
+                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop, panel.Disconnected.Token);
+                lifetime.CancelAfter(TimeSpan.FromSeconds(35));
+                if (panels.GetSession(id) != panel || panel.IsInProgrammingMode) return;
+                var result = await config.ExecuteInConfigModeAsync(id, options.InstallerCode, false, async () =>
+                {
+                    await DeviceInventory.ReadAsync(panel, async (request, token) =>
+                    {
+                        var reply = await mediator.Send(new SessionCommand { SessionID = id, MessageData = request }, token);
+                        return reply.Success ? reply.MessageData as SectionReadResponse : null;
+                    }, log, lifetime.Token);
+                    return new SectionResult(true);
+                }, lifetime.Token);
+                if (!result.Success) Failed();
+            }
+            finally { panel.ConfigLock.Release(); }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested || panel.Disconnected.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Failed();
+            log.LogWarning(ex, "Device poll failed for {Session}", panel.SessionId);
+        }
+
+        void Failed() => panel.Inventory = panel.Inventory with { Attempt = DateTime.UtcNow,
+            Issues = ["Could not refresh inventory. Check installer access and panel diagnostics."] };
+    }
+}

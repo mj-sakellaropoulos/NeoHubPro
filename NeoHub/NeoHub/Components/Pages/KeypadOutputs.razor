@@ -1,0 +1,132 @@
+@using NeoHub.Services
+@using NeoHub.Services.Models
+@using DSC.TLink.ITv2.Messages
+@inject PanelControlsService Controls
+
+<MudStack Spacing="3" Class="mt-4">
+    <MudPaper Outlined="true" Class="pa-4">
+        <MudText Typo="Typo.h6" Class="mb-3">Send Banner</MudText>
+        <MudGrid Spacing="2">
+            <MudItem xs="12" sm="6">
+                <MudTextField T="string" Label="Line 1" @bind-Value="first" Immediate="true" MaxLength="16" Counter="16" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField T="string" Label="Line 2" @bind-Value="second" Immediate="true" MaxLength="16" Counter="16" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="BannerRoute" Label="Target" @bind-Value="route" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelectItem Value="BannerRoute.Both">Partition + keypad</MudSelectItem>
+                    <MudSelectItem Value="BannerRoute.PartitionOnly">Partition only</MudSelectItem>
+                    <MudSelectItem Value="BannerRoute.KeypadOnly">Keypad only</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudNumericField T="int" Label="Partition" Min="1" Max="@MaxPartition" Disabled="@(route == BannerRoute.KeypadOnly)" @bind-Value="partition" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudNumericField T="int" Label="Keypad ID" Min="1" Max="32" Disabled="@(route == BannerRoute.PartitionOnly)" @bind-Value="keypad" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            </MudItem>
+        </MudGrid>
+        @if (route == BannerRoute.PartitionOnly)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Secondary">This sends to all keypads on the partition.</MudText>
+        }
+        <MudStack Row="true" Justify="Justify.FlexEnd" Class="mt-3">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Send"
+                       Disabled="@(!Ready || !BannerTarget || string.IsNullOrWhiteSpace(first+second))" OnClick="SendBanner">Send banner</MudButton>
+        </MudStack>
+    </MudPaper>
+    <MudPaper Outlined="true" Class="pa-4">
+        <MudText Typo="Typo.h6" Class="mb-3">Keypad buzzer</MudText>
+        <MudGrid Spacing="2">
+            <MudItem xs="6" sm="3">
+                <MudNumericField T="int" Label="Partition" Min="1" Max="@MaxPartition" @bind-Value="tonePartition" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudNumericField T="int" Label="Keypad ID" Min="1" Max="32" @bind-Value="toneKeypad" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudSelect T="int" Label="Pattern" @bind-Value="pattern" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    @foreach (var i in Enumerable.Range(1,Patterns.Length-1))
+                    {
+                        <MudSelectItem Value="@i">@Patterns[i]</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="2">
+                <MudNumericField T="int" Label="Duration" Min="1" Max="255" @bind-Value="toneDuration" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            </MudItem>
+        </MudGrid>
+        @if (confirm)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mt-3">Play @Patterns[pattern] on partition @tonePartition, keypad @toneKeypad?</MudAlert>
+        }
+        <MudStack Row="true" Wrap="Wrap.Wrap" Justify="Justify.FlexEnd" Class="mt-3">
+            @if (confirm)
+            {
+                <MudButton OnClick="() => confirm = false">Cancel</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!CanPlay)" OnClick="() => Tone(false)">Confirm</MudButton>
+            }
+            else
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow" Disabled="@(!CanPlay)" OnClick="() => confirm = true">Play pattern</MudButton>
+            }
+            <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Stop" Disabled="@(!Ready || !ToneTarget)" OnClick="() => Tone(true)">Stop buzzer</MudButton>
+        </MudStack>
+    </MudPaper>
+    <div role="status">
+        @if (busy || notice.Length > 0)
+        {
+            <MudAlert Severity="Severity.Info">@(busy ? "Waiting for panel…" : notice)</MudAlert>
+        }
+    </div>
+</MudStack>
+
+@code {
+    [Parameter] public SessionState? Panel { get; set; }
+    [Parameter] public int Partition { get; set; }
+    [Parameter] public int Number { get; set; }
+    private int partition, keypad, tonePartition, toneKeypad, pattern = 9, toneDuration = 1;
+    private string first = "", second = "", notice = "";
+    private bool busy, confirm;
+    private BannerRoute route;
+    private int MaxPartition => Math.Clamp(Panel?.MaxPartitions ?? 1,1,32);
+    private bool Ready => !busy && Panel is { IsInitialized: true, ConnectionPhase: ConnectionPhase.Connected };
+    private bool ToneTarget => tonePartition >= 1 && tonePartition <= MaxPartition && toneKeypad is >=1 and <=32;
+    private bool CanPlay => Ready && ToneTarget && toneDuration is >=1 and <=255;
+    private bool BannerTarget => (route == BannerRoute.KeypadOnly || partition >= 1 && partition <= MaxPartition)
+        && (route == BannerRoute.PartitionOnly || keypad is >=1 and <=32);
+
+    protected override void OnInitialized()
+    {
+        tonePartition = partition = Math.Clamp(Partition,1,MaxPartition);
+        toneKeypad = keypad = Math.Clamp(Number,1,32);
+    }
+
+    internal static KeypadBanner Compose(int partition, int keypad, BannerRoute route, string line1, string line2)
+        => KeypadBanner.FromLines(partition, keypad, route, line1, line2);
+    private async Task SendBanner()
+    {
+        if (!Ready || !BannerTarget) return;
+        try { await Send(Compose(partition,keypad,route,first ?? "",second ?? "")); }
+        catch (ArgumentException) { notice = "Use up to 16 LCD characters per line."; }
+    }
+    private async Task Tone(bool stop)
+    {
+        if (!Ready || !ToneTarget || (!stop && (!confirm || !CanPlay))) return;
+        confirm = false;
+        await Send(KeypadBuzzer.Create(tonePartition,toneKeypad,stop ? 0 : pattern,stop ? 0 : toneDuration));
+    }
+    private async Task Send(CommandMessageBase command)
+    {
+        busy = true;
+        try { notice = await Controls.Send(Panel!,command); }
+        finally { busy = false; }
+    }
+    private static readonly string[] Patterns = [
+        "Stop","Trouble","Steady tone","Ring back","Walk test","Error · 1 s","Error · 2 s","Error · 3 s","Error · 4 s",
+        "1 beep","2 beeps","3 beeps","4 beeps","6 beeps","Entry delay","Entry alarm","Entry warning","Alarm memory",
+        "Exit delay","Exit warning","Pendant test","Burglary tone","Auto-arm prealert","Inactivity prealert",
+        "DLS beep","Standard chime","Bing-bing","Ding-ding","Alarm chime","Urgent","Urgent with trouble",
+        "Exit with alarm","Exit warning with alarm","Stay exit","Stay exit alarm","Stay prealert","Bus fault"];
+}
