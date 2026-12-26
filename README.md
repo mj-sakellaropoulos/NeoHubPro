@@ -4,6 +4,14 @@ NeoHubPro connects an alarm panel to a local web interface and Home Assistant. I
 
 **Hardware coverage** — Only the HS3128 has been tested with this fork. Other PowerSeries Pro models and panels supported by upstream NeoHub are likely to work, but available commands, configuration layouts and firmware behavior can differ. Some features still need hardware verification even on the HS3128.
 
+## Screenshots
+
+| Virtual keypad | Virtual zones | Programmable outputs | Device health |
+| :---: | :---: | :---: | :---: |
+| [<img src="docs/screenshots/virtual-keypad.png" alt="Virtual keypad" width="145">](SCREENSHOTS.md#virtual-keypad) | [<img src="docs/screenshots/virtual-zones.jpg" alt="Virtual zones" width="260">](SCREENSHOTS.md#virtual-zones) | [<img src="docs/screenshots/programmable-outputs.jpg" alt="Programmable outputs" width="260">](SCREENSHOTS.md#programmable-outputs) | [<img src="docs/screenshots/device-health.jpg" alt="Device health" width="280">](SCREENSHOTS.md#device-health) |
+
+[View all 13 screenshots](SCREENSHOTS.md)
+
 ## Run locally
 
 From the repository root with the .NET 8 SDK installed, run
