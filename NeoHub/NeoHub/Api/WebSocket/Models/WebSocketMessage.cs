@@ -15,6 +15,7 @@ namespace NeoHub.Api.WebSocket.Models
     [JsonDerivedType(typeof(BuzzerMessage), "buzzer")]
     [JsonDerivedType(typeof(CommandResultMessage), "command_result")]
     [JsonDerivedType(typeof(SetPgmMessage), "set_pgm")]
+    [JsonDerivedType(typeof(DevicesUpdateMessage), "devices_update")]
     [JsonDerivedType(typeof(PgmsUpdateMessage), "pgms_update")]
     [JsonDerivedType(typeof(SetVirtualZoneMessage), "set_virtual_zone")]
     [JsonDerivedType(typeof(VirtualZonesUpdateMessage), "virtual_zones_update")]
@@ -87,6 +88,7 @@ namespace NeoHub.Api.WebSocket.Models
         public required int[] Slots { get; init; }
         public required bool On { get; init; }
     }
+    public record DevicesUpdateMessage(string SessionId, NeoHub.Services.DeviceChannel[] Devices) : WebSocketMessage;
     public record PgmsUpdateMessage(string SessionId, NeoHub.Services.PgmChannel[] Pgms) : WebSocketMessage;
 
     public record SetVirtualZoneMessage : WebSocketMessage
@@ -104,7 +106,7 @@ namespace NeoHub.Api.WebSocket.Models
 
     public record FullStateMessage : WebSocketMessage
     {
-        public string[] Capabilities { get; } = ["bypass_zone", "send_banner", "buzzer", "command_result", "set_virtual_zone", "set_pgm"];
+        public string[] Capabilities { get; } = ["bypass_zone", "send_banner", "buzzer", "command_result", "set_virtual_zone", "set_pgm", "devices"];
         public required List<SessionDto> Sessions { get; init; }
     }
 
@@ -143,6 +145,7 @@ namespace NeoHub.Api.WebSocket.Models
         public required string SessionId { get; init; }
         public required string Name { get; init; }
         public required List<PartitionDto> Partitions { get; init; }
+        public NeoHub.Services.DeviceChannel[] Devices { get; init; } = [];
         public NeoHub.Services.PgmChannel[] Pgms { get; init; } = [];
         public VirtualZoneDto[] VirtualZones { get; init; } = [];
         public required List<ZoneDto> Zones { get; init; }

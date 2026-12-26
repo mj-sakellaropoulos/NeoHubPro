@@ -1,7 +1,11 @@
 @page "/devices"
 @using NeoHub.Services
 @using NeoHub.Services.Models
+@using DSC.TLink.ITv2.Messages
+@using static NeoHub.Services.DeviceTroubleLabels
 @inject IPanelStateService Panels
+@inject MediatR.IMediator Mediator
+@inject ILogger<Devices> Log
 @implements IDisposable
 
 <PageTitle>Devices · NeoHubPro</PageTitle>
@@ -19,6 +23,32 @@
                 <MudSelectItem Value="@item">@item</MudSelectItem>
             }
         </MudSelect>
+        <MudStack Row AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Refresh"
+                       Disabled="@(health.Reading || snapshot.Reading)" OnClick="RefreshHealth">
+                @(health.Reading ? "Reading troubles…" : "Refresh health")
+            </MudButton>
+            <MudText Typo="Typo.body2">
+                @(health.SummaryAt is DateTime at ? $"Last trouble summary {at:yyyy-MM-dd HH:mm:ss} UTC" : "Awaiting trouble summary")
+            </MudText>
+            <MudChip T="string" Color="@(ActiveCount > 0 ? Color.Error : Color.Default)" Size="Size.Small">
+                @(health.Incomplete ? "Health incomplete" : $"{ActiveCount} active reports")
+            </MudChip>
+        </MudStack>
+        @if (notice != null)
+        {
+            <MudAlert Severity="Severity.Info">@notice</MudAlert>
+        }
+        @if (health.Error != null || health.Missing.Length > 0)
+        {
+            <MudAlert Severity="Severity.Warning">
+                @health.Error Health data is incomplete. Previous reports may be stale.
+                @foreach (var category in health.Missing)
+                {
+                    <MudText Typo="Typo.body2">@Device(category.Device) · @Reason(category.Trouble) — affected slots unavailable</MudText>
+                }
+            </MudAlert>
+        }
         @if (snapshot.Reading)
         {
             <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
@@ -54,13 +84,34 @@
                 <MudTabPanel Text="@($"{name} ({devices.Length})")">
                     <MudTable T="EnrolledDevice" Items="@devices" Dense="true" Hover="true" Elevation="0">
                         <HeaderContent>
-                            <MudTh>Device type</MudTh><MudTh>Slot</MudTh><MudTh>Section</MudTh><MudTh>Enrollment data (hex)</MudTh>
+                            <MudTh>Device type</MudTh><MudTh>Slot</MudTh><MudTh>Health</MudTh><MudTh>Section</MudTh><MudTh>Enrollment (hex)</MudTh><MudTh>Device ID</MudTh>
                         </HeaderContent>
                         <RowTemplate>
-                            <MudTd DataLabel="Device type">@context.Type</MudTd>
+                            <MudTd DataLabel="Device type">@context.Type
+                                @if (context.ZoneLabel(Panels.GetSession(id)) is { } label)
+                                {
+                                    <MudText Typo="Typo.caption">@label</MudText>
+                                }
+                            </MudTd>
                             <MudTd DataLabel="Slot">@context.Slot</MudTd>
+                            <MudTd DataLabel="Health">
+                                @if (byDevice.TryGetValue(context, out var reports))
+                                {
+                                    @foreach (var report in reports)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="@StateColor(report)">
+                                            @Reason(report.Entry.Category.Trouble) · @StateLabel(report)
+                                        </MudChip>
+                                    }
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.body2">@(health.Incomplete ? "Unknown" : "No matched trouble")</MudText>
+                                }
+                            </MudTd>
                             <MudTd DataLabel="Section">@($"[{context.Section}][000][{context.Address:000}]")</MudTd>
                             <MudTd DataLabel="Enrollment data">@context.Record</MudTd>
+                            <MudTd DataLabel="Device ID">@context.Id</MudTd>
                         </RowTemplate>
                         <NoRecordsContent>
                             <MudText>@(snapshot.Completed == null || snapshot.Issues.Length != 0 ? "No confirmed records available." : $"No {name} devices enrolled.")</MudText>
@@ -68,7 +119,30 @@
                     </MudTable>
                 </MudTabPanel>
             }
+            <MudTabPanel Text="Diagnostics" Icon="@Icons.Material.Filled.Troubleshoot">
+                @if (Panels.GetSession(id) is { } activePanel)
+                {
+                    <DeviceDiagnostics @key="activePanel" Panel="activePanel" />
+                }
+            </MudTabPanel>
         </MudTabs>
+        <MudText Typo="Typo.h6">Panel trouble reports</MudText>
+        <MudText Typo="Typo.body2">Includes system and unmatched reports. Memory and restored entries are historical. No matched trouble does not confirm that a device is online.</MudText>
+        <MudTable T="TroubleObservation" Items="@health.Observations" Dense Hover Elevation="0">
+            <HeaderContent>
+                <MudTh>Device</MudTh><MudTh>Condition</MudTh><MudTh>State</MudTh><MudTh>Source</MudTh><MudTh>Received (UTC)</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Device">@Target(context.Entry)</MudTd>
+                <MudTd DataLabel="Condition">@Reason(context.Entry.Category.Trouble)</MudTd>
+                <MudTd DataLabel="State"><MudChip T="string" Size="Size.Small" Color="@StateColor(context)">@StateLabel(context)</MudChip></MudTd>
+                <MudTd DataLabel="Source">@(context.Live ? "Live" : "Summary")</MudTd>
+                <MudTd DataLabel="Received (UTC)">@context.Received.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText>@(health.Incomplete ? "No confirmed device reports." : "No active troubles reported.")</MudText>
+            </NoRecordsContent>
+        </MudTable>
     }
 </MudStack>
 
@@ -76,6 +150,52 @@
     private string[] ids = [];
     private string id = "";
     private InventorySnapshot snapshot = new();
+    private DiagnosticRow[] reports = [];
+    private DeviceHealthSnapshot health = new();
+    private Dictionary<EnrolledDevice, TroubleObservation[]> byDevice = new();
+    private string? notice;
+    private int ActiveCount => health.Observations.Count(o => o.Entry.Condition == TroubleCondition.Active);
+    private string StateLabel(TroubleObservation report) =>
+        health.IsUnconfirmed(report) ? "Last known active" : report.Entry.Condition.ToString();
+    private Color StateColor(TroubleObservation report) => health.IsUnconfirmed(report)
+        ? Color.Warning : report.Entry.Condition switch
+    {
+        TroubleCondition.Active => Color.Error,
+        TroubleCondition.Memory => Color.Warning,
+        _ => Color.Success
+    };
+
+    private string Target(TroubleEntry entry)
+    {
+        if (entry.Category.Device == 0) return $"System {entry.Slot}";
+        var match = Resolve(snapshot, entry);
+        return match == null ? $"{Device(entry.Category.Device)} {entry.Slot} (unmatched)"
+            : $"{(match.Section == 804 ? "PowerG" : "Corbus")} · {match.Type} {match.Slot}";
+    }
+
+    private async Task RefreshHealth()
+    {
+        notice = null;
+        var panel = Panels.GetSession(id);
+        if (panel is not { IsInitialized: true, ConnectionPhase: ConnectionPhase.Connected })
+        {
+            notice = "Wait for panel initialization.";
+            return;
+        }
+        if (panel.IsInProgrammingMode || !panel.ConfigLock.Wait(0))
+        {
+            notice = "Panel busy. Try again after the current operation.";
+            return;
+        }
+        try
+        {
+            await panel.Health.ReadAsync(panel, Mediator, Log, lifetime.Token);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested || panel.Disconnected.IsCancellationRequested) { }
+        finally { panel.ConfigLock.Release(); }
+        Refresh();
+    }
+
     private readonly CancellationTokenSource lifetime = new();
 
     protected override void OnInitialized()
@@ -86,6 +206,7 @@
 
     private void SelectPanel(string value)
     {
+        notice = null;
         id = value;
         Refresh();
     }
@@ -95,10 +216,17 @@
         var sessions = Panels.GetAllSessions();
         var next = sessions.Keys.Order().ToArray();
         if (!sessions.ContainsKey(id)) id = next.FirstOrDefault() ?? "";
-        var current = sessions.GetValueOrDefault(id)?.Inventory;
-        if (ids.SequenceEqual(next) && (current == null || ReferenceEquals(current, snapshot))) return false;
+        var panel = sessions.GetValueOrDefault(id);
+        var current = panel?.Inventory;
+        var latest = panel?.Health.Current;
+        if (ids.SequenceEqual(next) && (panel == null ||
+            (ReferenceEquals(current, snapshot) && ReferenceEquals(latest, health) && ReferenceEquals(reports, panel.Reports.Rows)))) return false;
         ids = next;
         snapshot = current ?? new();
+        health = latest ?? new();
+        reports = panel?.Reports.Rows ?? [];
+        byDevice = health.Observations.GroupBy(o => Resolve(snapshot, o.Entry))
+            .Where(g => g.Key != null).ToDictionary(g => g.Key!, g => g.ToArray());
         return true;
     }
 

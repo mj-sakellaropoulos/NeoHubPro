@@ -50,6 +50,15 @@ internal sealed class CommandRequestReceiver : IMessageReceiver
 
     public bool TryReceive(ITv2Packet packet)
     {
+        // A NACK for the 0x0800 envelope has no application sequence.
+        // Match the transport sequence before completing this request.
+        if (packet.ReceiverSequence == _senderSequence && packet.Message is CommandError error &&
+            (error.NackCommand == ITv2Command.ModuleStatus_Command_Request || error.NackCommand == _expectedCommand))
+        {
+            Complete(error);
+            return true;
+        }
+
         if (IsExpected(packet.Message))
         {
             Complete(packet.Message);

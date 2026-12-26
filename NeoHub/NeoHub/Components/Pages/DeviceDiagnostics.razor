@@ -1,0 +1,144 @@
+@using DSC.TLink.ITv2.Messages
+@using DSC.TLink.ITv2.MediatR
+@using NeoHub.Services
+@using NeoHub.Services.Models
+@inject IPanelStateService Panels
+@inject MediatR.IMediator Mediator
+@inject ILogger<DeviceDiagnostics> Log
+
+<MudStack Spacing="3" Class="pa-3">
+    <MudText Typo="Typo.body2">Each read sends one experimental request. Incoming reports also appear here automatically. Units and device mappings are unverified.</MudText>
+    <MudGrid>
+        <MudItem xs="12" sm="6" md="4">
+            <MudSelect T="int" Label="Command" Value="command" ValueChanged="SelectCommand" Disabled="busy" Variant="Variant.Outlined">
+                <MudSelectItem Value="@(0x0842)">0x0842 · Diagnostic status</MudSelectItem>
+                <MudSelectItem Value="@(0x0243)">0x0243 · Signal strength</MudSelectItem>
+                <MudSelectItem Value="@(0x0816)">0x0816 · Bus status</MudSelectItem>
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="4">
+            <MudSelect T="string" Label="Request format" @bind-Value="format" Disabled="busy" Variant="Variant.Outlined">
+                <MudSelectItem Value="@("Full")">Full layout with zero values</MudSelectItem>
+                <MudSelectItem Value="@("Selectors")">Selectors only</MudSelectItem>
+                <MudSelectItem Value="@("Empty")">Empty payload</MudSelectItem>
+                @if (command == 0x0842)
+                {
+                    <MudSelectItem Value="@("Slot")">Full layout with one slot</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        @if (format != "Empty")
+        {
+            <MudItem xs="6" md="3">
+                <MudNumericField T="int" Label="@SelectorLabel" Min="0" Max="255" @bind-Value="selector" Disabled="busy" Variant="Variant.Outlined" />
+            </MudItem>
+            @if (command == 0x0842)
+            {
+                <MudItem xs="6" md="3">
+                    <MudNumericField T="int" Label="Measurement" Min="0" Max="65535" @bind-Value="measurement" Disabled="busy" Variant="Variant.Outlined" />
+                </MudItem>
+                @if (format == "Slot")
+                {
+                    <MudItem xs="6" md="3">
+                        <MudNumericField T="int" Label="Slot" Min="1" Max="65535" @bind-Value="slot" Disabled="busy" Variant="Variant.Outlined" />
+                    </MudItem>
+                }
+            }
+        }
+    </MudGrid>
+    <MudStack Row AlignItems="AlignItems.Center">
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="busy" OnClick="Send">Read once</MudButton>
+        <MudText Typo="Typo.caption">0x0800 → @($"0x{command:X4}") · @(format == "Empty" ? "Empty" : BitConverter.ToString(Build().Data))</MudText>
+    </MudStack>
+    @if (notice != null)
+    {
+        <MudAlert Severity="Severity.Warning">@notice</MudAlert>
+    }
+    <MudTable T="DiagnosticRow" Items="@Panel.Reports.Rows" Dense Hover Elevation="0" FixedHeader Height="390px">
+        <HeaderContent><MudTh>UTC</MudTh><MudTh>Direction</MudTh><MudTh>Command</MudTh><MudTh>Details</MudTh></HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="UTC">@context.Time.ToString("HH:mm:ss.fff")</MudTd>
+            <MudTd DataLabel="Direction">@context.Direction</MudTd>
+            <MudTd DataLabel="Command">@($"0x{context.Code:X4}")</MudTd>
+            <MudTd DataLabel="Details">
+                @context.Text
+                @if (context.Direction is "TX" or "RX")
+                {
+                    <MudText Style="font-family:monospace;overflow-wrap:anywhere">@context.Hex</MudText>
+                }
+            </MudTd>
+        </RowTemplate>
+        <NoRecordsContent>No diagnostic traffic this session.</NoRecordsContent>
+    </MudTable>
+</MudStack>
+
+@code {
+    [Parameter, EditorRequired] public SessionState Panel { get; set; } = default!;
+    private int command = 0x0842, selector, measurement, slot = 1;
+    private string format = "Full";
+    private bool busy;
+    private string? notice;
+    private string SelectorLabel => command switch { 0x0842 => "Device class", 0x0243 => "Signal type", _ => "Bus" };
+
+    private void SelectCommand(int value)
+    {
+        command = value;
+        selector = measurement = 0;
+        format = "Full";
+        notice = null;
+    }
+
+    private DiagnosticReport Build() => command switch
+    {
+        0x0842 when format == "Empty" => new DiagnosticStatusReport(),
+        0x0842 => DiagnosticStatusReport.Request((uint)selector, (uint)measurement, format == "Selectors", format == "Slot" ? (uint)slot : null),
+        0x0243 => new SignalStrengthReport { Data = format switch { "Empty" => [], "Selectors" => [(byte)selector], _ => [(byte)selector, 0, 0, 1, 0] } },
+        0x0816 => new BusStatusReport { Data = format switch { "Empty" => [], "Selectors" => [(byte)selector], _ => [(byte)selector, 0] } },
+        _ => throw new InvalidOperationException()
+    };
+
+    private async Task Send()
+    {
+        notice = null;
+        var panel = Panel;
+        var query = Build();
+        if (busy || Panels.GetSession(panel.SessionId) != panel || !panel.IsInitialized ||
+            panel.ConnectionPhase != ConnectionPhase.Connected || panel.IsInProgrammingMode || !panel.ConfigLock.Wait(0))
+        {
+            notice = "Panel busy or disconnected. No request sent.";
+            return;
+        }
+        busy = true;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(panel.Disconnected.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(6));
+            panel.Reports.Add("TX", query, format);
+            var result = await Mediator.Send(new SessionCommand
+            {
+                SessionID = panel.SessionId,
+                MessageData = new CommandRequestMessage { Request = query }
+            }, timeout.Token);
+            if (timeout.IsCancellationRequested)
+                panel.Reports.Add("Timeout", query, "No matching report within six seconds.");
+            else if (!result.Success)
+                panel.Reports.Add("Error", query, result.ErrorMessage ?? "Panel rejected this request.");
+            else if (result.MessageData is not DiagnosticReport)
+                panel.Reports.Add("ACK", query, "Acknowledged. Watching for incoming reports.");
+        }
+        catch (OperationCanceledException)
+        {
+            panel.Reports.Add("Cancelled", query, "Request timed out or the panel disconnected.");
+        }
+        catch (Exception ex)
+        {
+            Log.LogWarning(ex, "Diagnostic request 0x{Command:X4} interrupted", query.Code());
+            panel.Reports.Add("Error", query, "Request interrupted. Check connection.");
+        }
+        finally
+        {
+            panel.ConfigLock.Release();
+            busy = false;
+        }
+    }
+}

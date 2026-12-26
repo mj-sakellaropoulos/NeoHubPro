@@ -8,6 +8,7 @@ namespace NeoHub.Services
         private readonly ConcurrentDictionary<string, SessionState> _sessions = new();
         private readonly ILogger<PanelStateService> _logger;
 
+        public event Action<string>? DevicesChanged;
         public event Action<string>? PgmsChanged;
         public event Action<string>? VirtualZonesChanged;
         public event EventHandler<SessionStateChangedEventArgs>? SessionStateChanged;
@@ -37,6 +38,12 @@ namespace NeoHub.Services
             return _sessions.GetOrAdd(sessionId, id =>
             {
                 var session = new SessionState { SessionId = id };
+                void NotifyDevices()
+                {
+                    if (GetSession(id) == session) DevicesChanged?.Invoke(id);
+                }
+                session.Health.Changed += NotifyDevices;
+                session.InventoryChanged += NotifyDevices;
                 session.Pgms.Changed += () =>
                 {
                     if (GetSession(id) == session) PgmsChanged?.Invoke(id);

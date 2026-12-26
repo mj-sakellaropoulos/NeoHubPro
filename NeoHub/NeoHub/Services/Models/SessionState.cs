@@ -15,7 +15,19 @@ namespace NeoHub.Services.Models
         public required string SessionId { get; init; }
         internal PanelEventLog EventLog { get; } = new();
         internal VirtualZoneState VirtualZones { get; } = new();
-        internal volatile InventorySnapshot Inventory = new();
+        internal DiagnosticReports Reports { get; } = new();
+        internal DeviceHealth Health { get; } = new();
+        private volatile InventorySnapshot inventory = new();
+        internal event Action? InventoryChanged;
+        internal InventorySnapshot Inventory
+        {
+            get => inventory;
+            set
+            {
+                inventory = value;
+                if (!value.Reading) InventoryChanged?.Invoke();
+            }
+        }
         internal PgmState Pgms { get; } = new();
         internal KeypadDisplay Keypad { get; } = new();
         public string Name => SessionId; // TODO: Allow friendly names

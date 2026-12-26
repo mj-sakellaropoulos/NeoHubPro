@@ -8,7 +8,24 @@ using NeoHub.Services.Settings;
 
 namespace NeoHub.Services;
 
-internal record EnrolledDevice(int Section, int Address, string Type, int Slot, string Record);
+internal record EnrolledDevice(int Section, int Address, string Type, int Slot, string Record)
+{
+    public string Bus => Section == 804 ? "PowerG" : "Corbus";
+    // Keep the address out of identity so moving a device preserves its history.
+    public string Id => $"{Bus}-{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Convert.FromHexString(Record)))[..24]}";
+    public int? ZoneNumber => Section == 804 && Address is >= 1 and <= 248 ? Address : null;
+    public string? ZoneLabel(SessionState? panel) =>
+        ZoneNumber is int zone && panel != null && panel.Zones.TryGetValue((byte)zone, out var value)
+            ? value.DisplayName : null;
+
+    public static EnrolledDevice? Decode(int section, int address, string type, int slot, ReadOnlySpan<byte> bytes)
+    {
+        int size = section switch { 804 => 8, 903 => 4, _ => throw new InvalidDataException("Unknown enrollment section.") };
+        if (bytes.Length != size) throw new InvalidDataException("Invalid enrollment width.");
+        if (bytes.IndexOfAnyExcept((byte)0) < 0 || bytes.IndexOfAnyExcept(byte.MaxValue) < 0) return null;
+        return new(section, address, type, slot, Convert.ToHexString(bytes));
+    }
+}
 internal record InventorySnapshot
 {
     public DateTime? Attempt { get; init; }
@@ -69,12 +86,14 @@ internal static class DeviceInventory
                     for (int i = 0; i < count; i++)
                     {
                         var raw = response.SectionData[(i * width)..((i + 1) * width)];
-                        if (raw.All(b => b == 0) || raw.All(b => b == 255)) continue;
-                        rows.Add(new(group.Section, address[2] + i, group.Type, offset + i + 1, Convert.ToHexString(raw)));
+                        if (EnrolledDevice.Decode(group.Section, address[2] + i, group.Type, offset + i + 1, raw) is { } device)
+                            rows.Add(device);
                     }
                     offset += count;
                 }
             }
+            foreach (var duplicate in rows.GroupBy(d => d.Id).Where(g => g.Count() > 1))
+                issues.Add($"Duplicate {duplicate.First().Bus} enrollment at addresses {string.Join(", ", duplicate.Select(d => d.Address))}. Identity unresolved.");
             panel.Inventory = new() { Attempt = DateTime.UtcNow, Completed = DateTime.UtcNow,
                 Devices = rows.ToArray(), Issues = issues.ToArray() };
             log.LogInformation("Device inventory returned {Count} records, {Errors} incomplete groups", rows.Count, issues.Count);
@@ -104,19 +123,25 @@ internal sealed class DevicePoller(IPanelStateService panels, IPanelConfiguratio
         {
             var id = panel.SessionId;
             var options = settings.CurrentValue.FindBySessionId(id);
-            if (options == null || options.DevicePollMinutes <= 0 || string.IsNullOrWhiteSpace(options.InstallerCode)
-                || !panel.IsInitialized || panel.ConnectionPhase != ConnectionPhase.Connected
-                || panel.IsInProgrammingMode || panel.Inventory.Reading
-                || panel.Inventory.Attempt?.AddMinutes(Math.Min(options.DevicePollMinutes, 10080)) > DateTime.UtcNow
-                || !panel.Partitions.Values.Any(p => p.Status == PartitionStatus.Disarmed)
-                || panel.Partitions.Values.Any(p => p.ExitDelayActive || p.Status is not (PartitionStatus.Disarmed or PartitionStatus.Unknown))
-                || !panel.ConfigLock.Wait(0)) return;
+            if (options == null || options.DevicePollMinutes <= 0) return;
+            var cutoff = DateTime.UtcNow.AddMinutes(-Math.Min(options.DevicePollMinutes, 10080));
+            bool inventoryDue = !string.IsNullOrWhiteSpace(options.InstallerCode) &&
+                !(panel.Inventory.Attempt > cutoff);
+            bool healthDue = !(panel.Health.Current.Attempt > cutoff);
+            bool Idle() => panel.IsInitialized && panel.ConnectionPhase == ConnectionPhase.Connected
+                && !panel.IsInProgrammingMode && !panel.Inventory.Reading
+                && panel.Partitions.Values.Any(p => p.Status == PartitionStatus.Disarmed)
+                && !panel.Partitions.Values.Any(p => p.ExitDelayActive ||
+                    p.Status is not (PartitionStatus.Disarmed or PartitionStatus.Unknown));
+            if ((!inventoryDue && !healthDue) || !Idle() || !panel.ConfigLock.Wait(0)) return;
             try
             {
                 using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop, panel.Disconnected.Token);
                 lifetime.CancelAfter(TimeSpan.FromSeconds(35));
                 if (panels.GetSession(id) != panel || panel.IsInProgrammingMode) return;
-                var result = await config.ExecuteInConfigModeAsync(id, options.InstallerCode, false, async () =>
+                if (healthDue) await panel.Health.ReadAsync(panel, mediator, log, lifetime.Token);
+                if (!inventoryDue || panels.GetSession(id) != panel || !Idle()) return;
+                var result = await config.ExecuteInConfigModeAsync(id, options.InstallerCode!, false, async () =>
                 {
                     await DeviceInventory.ReadAsync(panel, async (request, token) =>
                     {

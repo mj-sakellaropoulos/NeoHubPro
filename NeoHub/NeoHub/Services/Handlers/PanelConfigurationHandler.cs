@@ -134,6 +134,9 @@ namespace NeoHub.Services.Handlers
                 _panelState.UpdateSession(sessionId, s => s.ConnectionPhase = ConnectionPhase.ReadingStatus);
                 await PullPartitionStatusAsync(sessionId, capabilities.MaxPartitions, cancellationToken);
                 await PullZoneStatusAsync(sessionId, effectiveZones, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_panelState.GetSession(sessionId) != session) return;
+                await session.Health.ReadAsync(session, _mediator, _logger, cancellationToken);
 
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_panelState.GetSession(sessionId) != session) return;

@@ -175,9 +175,9 @@
                                     </MudSwitch>
                                 </MudItem>
                                 <MudItem xs="12" sm="6">
-                                    <MudNumericField T="int" Label="Device inventory interval (minutes)"
+                                    <MudNumericField T="int" Label="Device inventory and health interval (minutes)"
                                                      @bind-Value="conn.DevicePollMinutes" Min="0" Max="10080"
-                                                     HelperText="Uses installer code. Set 0 for startup only."
+                                                     HelperText="Only inventory requires an installer code. Set 0 for startup reads and live updates only."
                                                      Variant="Variant.Outlined" Margin="Margin.Dense" />
                                 </MudItem>
                             </MudGrid>
