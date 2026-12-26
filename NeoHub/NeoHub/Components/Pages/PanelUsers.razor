@@ -1,3 +1,4 @@
+@inject Microsoft.Extensions.Options.IOptionsMonitor<NeoHub.Services.Settings.ApplicationSettings> AppOptions
 @page "/panel-users"
 @using NeoHub.Services
 @using NeoHub.Services.Models
@@ -331,6 +332,7 @@
     /// </summary>
     private async Task TryAutoReadAsync()
     {
+        if (AppOptions.CurrentValue.CachePanelConfiguration) return;
         if (_autoReadAttempted) return;
         if (_sessionId is null) return;
         if (!IsPanelReady) return;

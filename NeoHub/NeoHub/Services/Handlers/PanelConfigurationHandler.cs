@@ -105,7 +105,7 @@ namespace NeoHub.Services.Handlers
                         async () =>
                         {
                             await _configService.ReadSectionsAsync(
-                                sessionId, CreateSendDelegate(sessionId), cancellationToken);
+                                sessionId, CreateSendDelegate(sessionId), cancellationToken, allowCache: true);
                             return new SectionResult(true);
                         }, cancellationToken);
 

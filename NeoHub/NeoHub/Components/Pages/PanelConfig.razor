@@ -117,6 +117,10 @@
         </MudPaper>
 
         @* ── Tabs ── *@
+        @if (_config.CachedAt is DateTime cached)
+        {
+            <MudAlert Severity="Severity.Info">Zone assignments and labels include cached data from @cached.ToLocalTime().ToString("g"). Use Read Panel to refresh before editing.</MudAlert>
+        }
         <MudTabs Elevation="1" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pa-4">
             @* ══ ZONES TAB ══ *@
             <MudTabPanel Text="Zones" Icon="@Icons.Material.Filled.Sensors">

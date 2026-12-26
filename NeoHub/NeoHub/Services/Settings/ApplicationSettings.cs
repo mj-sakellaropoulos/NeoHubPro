@@ -22,5 +22,12 @@ namespace NeoHub.Services.Settings
             Order = 10)]
         [Range(1, 65535)]
         public int ListenPort { get; set; } = ConnectionSettings.DefaultListenPort;
+
+        [Display(
+            Name = "Cache panel configuration",
+            Description = "Reuse zone and partition labels and zone assignments for up to 12 hours on reconnect. Use Read Panel for fresh data. Use Read Users on the Panel Users page while enabled.",
+            GroupName = "Startup",
+            Order = 20)]
+        public bool CachePanelConfiguration { get; set; }
     }
 }

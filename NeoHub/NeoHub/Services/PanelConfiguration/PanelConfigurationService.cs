@@ -2,6 +2,8 @@ using DSC.TLink.ITv2.Enumerations;
 using DSC.TLink.ITv2.MediatR;
 using DSC.TLink.ITv2.Messages;
 using MediatR;
+using Microsoft.Extensions.Options;
+using NeoHub.Services.Settings;
 
 namespace NeoHub.Services.PanelConfiguration;
 
@@ -11,14 +13,25 @@ public class PanelConfigurationService : IPanelConfigurationService
     private readonly IPanelStateService _panelState;
     private readonly ILogger<PanelConfigurationService> _logger;
 
+    private readonly string _persistPath;
+    private readonly IOptionsMonitor<ApplicationSettings> _options;
+
+    private PanelConfigurationSnapshot Snapshot(Models.SessionState session) =>
+        new(PanelConfigurationSnapshot.FileName(_persistPath, session.SessionId,
+            session.MaxZones, session.MaxPartitions), _logger);
+
     public PanelConfigurationService(
         IMediator mediator,
         IPanelStateService panelState,
-        ILogger<PanelConfigurationService> logger)
+        ILogger<PanelConfigurationService> logger,
+        IOptionsMonitor<ApplicationSettings> options,
+        ISettingsPersistenceService settings)
     {
         _mediator = mediator;
         _panelState = panelState;
         _logger = logger;
+        _persistPath = settings.PersistPath;
+        _options = options;
     }
 
     public async Task<SectionResult> ReadAllAsync(string sessionId, string installerCode, CancellationToken ct)
@@ -42,7 +55,7 @@ public class PanelConfigurationService : IPanelConfigurationService
         }
     }
 
-    public async Task ReadSectionsAsync(string sessionId, SendSectionRead send, CancellationToken ct)
+    public async Task ReadSectionsAsync(string sessionId, SendSectionRead send, CancellationToken ct, bool allowCache = false)
     {
         var session = _panelState.GetSession(sessionId);
         if (session == null) return;
@@ -60,6 +73,11 @@ public class PanelConfigurationService : IPanelConfigurationService
 
         _logger.LogInformation("Reading panel configuration sections");
 
+        var snapshot = Snapshot(session);
+        var cache = _options.CurrentValue.CachePanelConfiguration ? snapshot : null;
+        // Only initialization may reuse persisted data. Manual reads replace it.
+        if (cache == null || !allowCache) snapshot.Invalidate();
+        else cache.Load();
         foreach (var section in config.AllSections)
         {
             ct.ThrowIfCancellationRequested();
@@ -67,7 +85,7 @@ public class PanelConfigurationService : IPanelConfigurationService
 
             try
             {
-                await section.ReadAllAsync(send, ct);
+                await section.ReadAllAsync(cache?.Wrap(section,send) ?? send, ct);
                 _logger.LogDebug("Read {Section}", section.DisplayName);
             }
             catch (Exception ex)
@@ -81,7 +99,7 @@ public class PanelConfigurationService : IPanelConfigurationService
         if (_panelState.GetSession(sessionId) != session) return;
 
         // Assignments are session-local. Revalidate them in the existing installer
-        // session on every configuration read.
+        // session, even when labels and partition assignments came from the cache.
         try
         {
             await ReadVirtualMappingsAsync(session, send, ct);
@@ -100,6 +118,8 @@ public class PanelConfigurationService : IPanelConfigurationService
         ct.ThrowIfCancellationRequested();
         if (_panelState.GetSession(sessionId) != session) return;
         config.LastReadAt = DateTime.UtcNow;
+        config.CachedAt = cache?.ReusedAt;
+        if (_options.CurrentValue.CachePanelConfiguration) cache?.Save();
 
         _panelState.UpdateSession(sessionId, s => s.Configuration = config);
         _logger.LogInformation("Panel configuration read complete");
@@ -177,6 +197,7 @@ public class PanelConfigurationService : IPanelConfigurationService
         if (session == null)
             return new(false, "Session not found");
 
+        if (readWrite) Snapshot(session).Invalidate();
         // If panel is already in programming mode, exit first to avoid "partition busy"
         if (session.IsInProgrammingMode)
         {

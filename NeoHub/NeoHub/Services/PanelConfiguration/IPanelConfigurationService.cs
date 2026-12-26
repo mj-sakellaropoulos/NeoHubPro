@@ -33,7 +33,7 @@ public interface IPanelConfigurationService
     /// Does NOT manage config mode entry/exit or acquire the config lock —
     /// the caller is responsible for both.
     /// </summary>
-    Task ReadSectionsAsync(string sessionId, SendSectionRead send, CancellationToken ct);
+    Task ReadSectionsAsync(string sessionId, SendSectionRead send, CancellationToken ct, bool allowCache = false);
 
     /// <summary>
     /// Enters config mode with the specified privilege, executes the operation,

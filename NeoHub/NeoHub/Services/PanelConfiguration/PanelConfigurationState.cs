@@ -22,6 +22,7 @@ public class PanelConfigurationState
     /// <summary>All sections in read order, for generic iteration (read, export, import).</summary>
     public IReadOnlyList<IConfigSection> AllSections { get; }
 
+    public DateTime? CachedAt { get; set; }
     public DateTime? LastReadAt { get; set; }
 
     public PanelConfigurationState(PanelCapabilities capabilities)

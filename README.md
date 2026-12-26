@@ -28,6 +28,12 @@ The web interface and WebSocket endpoint can operate the panel. Restrict access 
 | Event Buffer and CLI | Retrieve history on demand with per-panel DLS settings, decode event ranges and display live ITv2 events separately. See [DLSProNet](docs/DLSProNet.md). |
 | Home Assistant API | Publish virtual slot mappings and reported output states. Correlate bypass, banner, buzzer, virtual contact and PGM commands with results. Reject stale mappings before issuing a control command. |
 
+## Optional startup cache
+
+Enable **Settings → Application Settings → Cache panel configuration** and save. The switch defaults to off in every environment and applies to all connections. With installer access, the next full read stores zone and partition labels and zone assignments under `panel-cache` in the persistence directory. Each panel and capability combination has a separate snapshot. Reconnecting within 12 hours can reuse it without extending its lifetime.
+
+**Panel Config → Read Panel** bypasses the cache and replaces it. Use this after external programming changes. Entering installer write mode invalidates the snapshot. Status, virtual mappings, PGMs and inventory are still read live. **Panel Users → Read Users** loads users on demand while caching is enabled. User records and access codes are never included in the snapshot. Protect the persistence directory because labels may identify rooms.
+
 ## Home Assistant
 
 Install the matching NeoHubPro integration, retaining the `neohub` domain. Connect to the server on port 8080 using a host reachable from Home Assistant. For the virtual keypad, embed `/keypad/card/INTEGRATION_ID?matrix=true` using a browser-reachable URL. Set `Keypad__FrameOrigins` to a space-separated list of allowed Home Assistant origins including scheme and port. The defaults cover localhost and IPv4 loopback on port 8123. Use HTTPS for the card when the dashboard uses HTTPS.
