@@ -27,6 +27,8 @@ The default read selects the newest 50 slots. Use `--start` with `--count` for a
 
 ## Wire behavior and coverage
 
+See the [event buffer protocol guide](EventBuffer.md) for sequence diagrams, byte layouts and a worked example of a read across the ring boundary.
+
 | Mode | Metadata | Records | Status |
 | --- | --- | --- | --- |
 | hs3128 | E1 → E2 | E3 → E4 | Successful reads on the HS3128 |

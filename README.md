@@ -57,6 +57,15 @@ See the PowerSeries Pro reference manual for [the integration number](https://do
 | Event Buffer and CLI | Retrieve history on demand with per-panel DLS settings, decode event ranges and display live ITv2 events separately. See [DLSProNet](docs/DLSProNet.md). |
 | Home Assistant API | Publish virtual slot mappings and reported output states. Correlate bypass, banner, buzzer, virtual contact and PGM commands with results. Reject stale mappings before issuing a control command. |
 
+## Protocol guides
+
+Each guide includes message layouts and sequence diagrams for the HS3128 implementation.
+
+- [Virtual keypad](docs/VirtualKeypad.md) covers the shared display, keypresses, banners, buzzer and Home Assistant card.
+- [Virtual zones](docs/VirtualZones.md) explains slot assignments, status flags and readback.
+- [Programmable outputs](docs/PGM.md) maps physical slots to partition commands and state reports.
+- [Event buffer](docs/EventBuffer.md) covers live events and historical reads across a ring buffer wrap.
+
 ## Optional startup cache
 
 Enable **Settings → Application Settings → Cache panel configuration** and save. The switch defaults to off in every environment and applies to all connections. With installer access, the next full read stores zone and partition labels and zone assignments under `panel-cache` in the persistence directory. Each panel and capability combination has a separate snapshot. Reconnecting within 12 hours can reuse it without extending its lifetime.
