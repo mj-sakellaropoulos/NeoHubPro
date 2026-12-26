@@ -16,6 +16,18 @@ Alternatively run `docker compose up -d --build` to build the fork locally. Open
 
 The web interface and WebSocket endpoint can operate the panel. Restrict access to trusted clients. The WebSocket endpoint does not enforce bearer-token authentication. Keep settings, key material, event exports and diagnostics private. Back up the persistence directory before upgrades. Use `NEOHUB_PERSIST_PATH` to override its location.
 
+### HS3128 integration details (PowerSeries Pro)
+
+For an Ethernet connection using **Session 1** and **Type 2** encryption, collect two values from communicator section `[851]`. Reading the integration number does not require changing the panel. Before editing, back up the panel and confirm the session is free. Changing a shared access code can disconnect an existing service.
+
+1. **Find the integration number.** On an LCD keypad, enter `[*][8]`, your installer code, then `[851][422]`. Copy all 12 characters exactly, including letters and leading zeros. Exit programming with `[#]` until the normal display returns. In NeoHubPro, open **Connections** and match this value to **Integration number (Session ID)**.
+2. **Find the Session 1 key.** In DLS 5, upload the current settings from the panel and search for `851` or **Session 1 Integration Options**. Locate **Integration Access Code** at `[851][423]`. If the value is masked, obtain it from the installer or securely provision a unique 32-character hexadecimal key for the unused session. Save the same value in NeoHubPro under **Encryption Type → Type 2** and **Type 2 Access Code**. Keep the key private.
+3. **Check the destination.** In DLS 5, check **Integration Server IP** at `[851][428]` against the NeoHubPro host's LAN address. For a session using the notification port, check `[851][429]` against the TCP listener (default `3072`). Port `8080` serves the web UI. After leaving programming, confirm the matching session completes its handshake and reaches **Ready**.
+
+**Pro versus Neo:** The generic Connections hint lists `[851][700]` for Session 1 Type 2 on Neo. On the HS3128, use the 32-character field at `[851][423]` for Type 2 even though the generic hint also mentions `[423]` for an eight-digit Type 1 code. The DLS access code and installer code are separate credentials.
+
+See the PowerSeries Pro reference manual for [the integration number](https://docs.johnsoncontrols.com/dsc/r/DSC/en-US/PowerSeries-Pro-Reference-Manual/1.3.1/Programming/Programming-descriptions/Communicator-Programming/851-Alternate-Communicator-Programming/Cellular-Options/422-Integration-Identification-Number) and [the Session 1 access code](https://docs.johnsoncontrols.com/dsc/r/DSC/en-US/PowerSeries-Pro-Reference-Manual/1.3.1/Programming/Programming-descriptions/Communicator-Programming/851-Alternate-Communicator-Programming/Cellular-Options/423-Session-1-Integration-Access-Code).
+
 ## What changed
 
 | Component | Additions and fixes |
@@ -36,10 +48,10 @@ Enable **Settings → Application Settings → Cache panel configuration** and s
 
 ## Home Assistant
 
-Install the matching NeoHubPro integration, retaining the `neohub` domain. Connect to the server on port 8080 using a host reachable from Home Assistant. For the virtual keypad, embed `/keypad/card/INTEGRATION_ID?matrix=true` using a browser-reachable URL. Set `Keypad__FrameOrigins` to a space-separated list of allowed Home Assistant origins including scheme and port. The defaults cover localhost and IPv4 loopback on port 8123. Use HTTPS for the card when the dashboard uses HTTPS.
+Install the matching [NeoHubPro integration](https://github.com/mj-sakellaropoulos/NeoHubPro-Home-Assistant-Integration), retaining the `neohub` domain. Connect to the server on port 8080 using a host reachable from Home Assistant. For the virtual keypad, embed `/keypad/card/INTEGRATION_ID?matrix=true` using a browser-reachable URL. Set `Keypad__FrameOrigins` to a space-separated list of allowed Home Assistant origins including scheme and port. The defaults cover localhost and IPv4 loopback on port 8123. Use HTTPS for the card when the dashboard uses HTTPS.
 
 ## Source and verification
 
 The solution includes the protocol source under `NeoHub/TLink` as a project reference. Existing assembly names, environment keys and persistence paths are retained for upgrades. Offline tests live in `NeoHub/TLink.Tests` and `NeoHub/NeoHub.Tests`. Run `dotnet test NeoHub.sln` to execute the suites. See [remaining work](TODO.md) for coverage gaps.
 
-The manual publishing workflow uses this repository’s GitHub Container Registry namespace. The Home Assistant app image reference is updated on a release from the main branch. Until then use the local build. See [license](LICENSE.txt) and the [upstream project](https://github.com/BrianHumlicek/NeoHub) for attribution.
+The manual publishing workflow uses this repository’s GitHub Container Registry namespace. The Home Assistant app image reference is updated on a release from the default branch. Until then use the local build. See [license](LICENSE.txt) and the [upstream project](https://github.com/BrianHumlicek/NeoHub) for attribution.

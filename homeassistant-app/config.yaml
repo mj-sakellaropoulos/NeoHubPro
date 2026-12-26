@@ -7,7 +7,7 @@ description: >-
   Manage and integrate DSC PowerSeries Neo alarm panels over the ITv2/TLink
   protocol. Runs the NeoHubPro web app with Home Assistant ingress, and is used by
   the NeoHubPro integration through its WebSocket API.
-url: "https://github.com/BrianHumlicek/NeoHub"
+url: "https://github.com/mj-sakellaropoulos/NeoHubPro"
 arch:
   - aarch64
   - amd64
