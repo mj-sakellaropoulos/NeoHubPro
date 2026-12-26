@@ -4,6 +4,15 @@ NeoHubPro connects an alarm panel to a local web interface and Home Assistant. I
 
 **Hardware coverage** — Only the HS3128 has been tested with this fork. Other PowerSeries Pro models and panels supported by upstream NeoHub are likely to work, but available commands, configuration layouts and firmware behavior can differ. Some features still need hardware verification even on the HS3128.
 
+## Disclaimer, maintenance and stability
+
+- This software is not a life-safety device. As stated in the GPLv3, this software has NO WARRANTY. Use at your own risk.
+- The fork was developed by Codex 6.3 Astra Light and minimal human intervention. I simply added the features that I needed to finish my personal setup, but I will not be dedicating any time to maintaining this.
+    - I may considering cleaning up the changes and upstreaming the changes at a later date.
+    - I will not be publishing Docker images or any ready to use binaries.
+- As of Dec. 26th 2026, most things seem to work stable on an bench-top test setup of HS3128. Your mileage may vary on other panels.
+    - PowerSeries Pro panels have been available on Ebay at low-cost. They have more Zones, Users, PGMs, etc and a built-in communicator and Ethernet port, with the caveat that only Pro keypads can be reliably used on Pro panels (HS2LCDPRO and HS2LCDRFPRO9) which are more expensive and harder to source.
+  
 ## Screenshots
 
 | Virtual keypad | Virtual zones | Programmable outputs | Device health |
