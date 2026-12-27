@@ -237,20 +237,24 @@
         var activation = enabled;
         var token = unlockToken;
         if (!Unlocked || panel == null) return;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(4));
         try
         {
-            await keyQueue.WaitAsync(timeout.Token);
+            if (!await keyQueue.WaitAsync(TimeSpan.FromSeconds(4), lifetime.Token))
+            {
+                FailKey("Key queue full. Key was not sent. Check the LCD before enabling keys again.");
+                return;
+            }
             try
             {
-                if (!Unlocked || enabled != activation || token != unlockToken || panel != session) return;
+                if (!Unlocked || enabled != activation || token != unlockToken || panel != session || lifetime.IsCancellationRequested) return;
                 if (!panel.ConfigLock.Wait(0)) { FailKey("Panel busy. Key was not sent."); return; }
                 try
                 {
                     var current = panel.Keypad.Snapshot;
                     if (!current.CanType || current.Activation != activation ||
                         Panels.GetAllSessions().GetValueOrDefault(id) != panel) { LockKeys(); return; }
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(4));
                     var result = await Mediator.Send(new SessionCommand {
                         SessionID = panel.SessionId,
                         MessageData = KeypadKeyPress.Create(current.Partition, current.Number, code, held)
@@ -258,9 +262,13 @@
                     if (!result.Success || timeout.IsCancellationRequested) FailKey();
                 }
                 finally { panel.ConfigLock.Release(); }
+                // Leave time for the HS3128's LCD and beeper packets after SimpleAck.
+                // Sending into that burst can suppress the next key's acknowledgement.
+                await Task.Delay(code is 20 or 21 && !held ? 50 : 125, lifetime.Token);
             }
             finally { keyQueue.Release(); }
         }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception) { FailKey(); }
 
         void FailKey(string reason = "Key delivery unconfirmed. Check the LCD before enabling keys again.")

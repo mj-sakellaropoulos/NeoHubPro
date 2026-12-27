@@ -88,11 +88,13 @@ internal sealed class MessageReceiver : IMessageReceiver
     }
 
     private (int Partition, int Keypad)? KeyTarget { get; init; }
+    private bool IsArrow { get; init; }
 
     public static MessageReceiver CreateNotificationReceiver(byte senderSequence, KeypadKeyPress? key = null)
         => new(senderSequence, commandSequence: null, command: null)
         {
-            KeyTarget = key is null ? null : (key.Partition, key.Keypad)
+            KeyTarget = key is null ? null : (key.Partition, key.Keypad),
+            IsArrow = key?.Key is 20 or 21
         };
 
     public static MessageReceiver CreateCommandReceiver(byte senderSequence, byte commandSequence, ITv2Command command)
@@ -117,6 +119,16 @@ internal sealed class MessageReceiver : IMessageReceiver
 
         if (packet.ReceiverSequence == _senderSequence)
         {
+            // During rapid navigation the HS3128 sometimes returns only a sequenced
+            // key click. It identifies a partition, not a keypad, so limit this
+            // fallback to short navigation presses and still deliver the sound.
+            if (IsArrow && KeyTarget is { } arrow &&
+                packet.Message is PartitionBuzzerNotification { BuzzerType: 9, Duration: 0 } click &&
+                click.Partition == arrow.Partition)
+            {
+                _tcs.TrySetResult(null);
+                return false;
+            }
             // HS3128 can omit SimpleAck on the last digit of an access code.
             // Require both the access-code transition and this keypad's LEDs
             // in the same sequenced packet. Still publish all its notifications.

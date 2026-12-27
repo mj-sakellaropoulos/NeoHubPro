@@ -14,7 +14,7 @@
                 <MudTextField T="string" Label="Line 2" @bind-Value="second" Immediate="true" MaxLength="16" Counter="16" Variant="Variant.Outlined" Margin="Margin.Dense" />
             </MudItem>
             <MudItem xs="12" sm="6">
-                <MudSelect T="BannerRoute" Label="Target" @bind-Value="route" Variant="Variant.Outlined" Margin="Margin.Dense">
+                <MudSelect T="BannerRoute" Label="Target" @bind-Value="route" @bind-Value:after="() => dual = false" Variant="Variant.Outlined" Margin="Margin.Dense">
                     <MudSelectItem Value="BannerRoute.Both">Partition + keypad</MudSelectItem>
                     <MudSelectItem Value="BannerRoute.PartitionOnly">Partition only</MudSelectItem>
                     <MudSelectItem Value="BannerRoute.KeypadOnly">Keypad only</MudSelectItem>
@@ -27,6 +27,14 @@
                 <MudNumericField T="int" Label="Keypad ID" Min="1" Max="32" Disabled="@(route == BannerRoute.PartitionOnly)" @bind-Value="keypad" Variant="Variant.Outlined" Margin="Margin.Dense" />
             </MudItem>
         </MudGrid>
+        @if (route == BannerRoute.Both)
+        {
+            <MudCheckBox T="bool" @bind-Value="dual" Disabled="@busy" Label="Also display on emulator (HS3128)" />
+            @if (dual)
+            {
+                <MudAlert Severity="Severity.Warning">Use line 1 only, up to 16 printable ASCII characters. This broadcasts to the whole partition, then updates the selected physical keypad. Other keypads may show only the first character.</MudAlert>
+            }
+        }
         @if (route == BannerRoute.PartitionOnly)
         {
             <MudText Typo="Typo.caption" Color="Color.Secondary">This sends to all keypads on the partition.</MudText>
@@ -89,6 +97,7 @@
     private int partition, keypad, tonePartition, toneKeypad, pattern = 9, toneDuration = 1;
     private string first = "", second = "", notice = "";
     private bool busy, confirm;
+    private bool dual;
     private BannerRoute route;
     private int MaxPartition => Math.Clamp(Panel?.MaxPartitions ?? 1,1,32);
     private bool Ready => !busy && Panel is { IsInitialized: true, ConnectionPhase: ConnectionPhase.Connected };
@@ -108,8 +117,24 @@
     private async Task SendBanner()
     {
         if (!Ready || !BannerTarget) return;
-        try { await Send(Compose(partition,keypad,route,first ?? "",second ?? "")); }
+        try
+        {
+            if (dual && route == BannerRoute.Both)
+            {
+                if (!string.IsNullOrEmpty(second) || string.IsNullOrWhiteSpace(first) || first.Length > 16 ||
+                    first.Any(c => c < ' ' || c > '~'))
+                {
+                    notice = "Use line 1 only with up to 16 printable ASCII characters.";
+                    return;
+                }
+                busy = true;
+                dual = false;
+                notice = await Controls.SendDualBanner(Panel!, partition, keypad, first ?? "");
+            }
+            else await Send(Compose(partition,keypad,route,first ?? "",second ?? ""));
+        }
         catch (ArgumentException) { notice = "Use up to 16 LCD characters per line."; }
+        finally { busy = false; }
     }
     private async Task Tone(bool stop)
     {

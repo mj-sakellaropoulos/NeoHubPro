@@ -67,7 +67,7 @@ public class KeypadTests
         Assert.Contains("value=\"Emulator\"", html);
         Assert.Contains("mud-input", html);
         Assert.DoesNotContain("<select", html);
-        // MudSelect renders the selected value only. Check Monitor on a fresh session below.
+        Assert.Contains("Also display on emulator", html);
         Assert.Contains("Display received", html);
         var lcd = Regex.Match(html, @"<div class=""screen""[^>]*>(.*?)</div>", RegexOptions.Singleline).Groups[1].Value;
         var cells = Regex.Matches(lcd, @"<span[^>]*>(.*?)</span>");
@@ -79,6 +79,12 @@ public class KeypadTests
         Assert.Contains("No panels connected", offline);
         Assert.DoesNotContain("Display received", offline);
         panel.UpdateSession("SECOND", s => { s.IsInitialized=true; s.ConnectionPhase=ConnectionPhase.Connected; });
+        Assert.Contains("value=\"Emulator\"", await Render());
+        panel.UpdateSession("SECOND", s =>
+        {
+            s.Keypad.Begin(1, 1, true, 1);
+            s.Keypad.Finish(true, null, false);
+        });
         Assert.Contains("value=\"Monitor\"", await Render());
     }
     private void Text(params byte[] data) => display.Receive(

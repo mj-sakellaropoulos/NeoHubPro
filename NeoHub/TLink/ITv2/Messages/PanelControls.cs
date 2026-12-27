@@ -75,6 +75,16 @@ public enum BannerRoute { Both, PartitionOnly, KeypadOnly }
 [ITv2Command(ITv2Command.ModuleControl_Partition_Banner_Display)]
 public record KeypadBanner : CommandMessageBase
 {
+    // HS3128 accepts format 2 but reads partition text as little-endian
+    // character pairs for the emulator. Physical keypads need a separate send.
+    public static KeypadBanner ForEmulator(int partition, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length > 16 || text.Any(c => c < ' ' || c > '~'))
+            throw new ArgumentException("Use one line of up to 16 printable ASCII characters.");
+        return Create(partition, 0, 0, 0, 5, 2, 0x04,
+            System.Text.Encoding.Unicode.GetBytes(text), BannerRoute.PartitionOnly);
+    }
+
     public byte[] Data { get; init; } = [];
     public static KeypadBanner FromLines(int partition, int keypad, BannerRoute route,
         string line1, string line2, int duration = 5)

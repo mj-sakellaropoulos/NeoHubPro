@@ -1,3 +1,4 @@
+using DSC.TLink.ITv2;
 using DSC.TLink.ITv2.Messages;
 using Xunit;
 
@@ -5,6 +6,35 @@ namespace DSC.TLink.Tests;
 
 public class KeypadTests
 {
+    [Fact]
+    public void EmulatorBannerUsesLittleEndianPairsWithinThePartitionPayload()
+    {
+        Assert.Equal("010100010400000105020441004200", Convert.ToHexString(KeypadBanner.ForEmulator(1, "AB").Data));
+        Assert.Equal(32, KeypadBanner.ForEmulator(1, new string('X', 16)).Data[^33]);
+        Assert.Throws<ArgumentException>(() => KeypadBanner.ForEmulator(1, new string('X', 17)));
+        Assert.Throws<ArgumentException>(() => KeypadBanner.ForEmulator(1, "A\0B"));
+        Assert.Throws<ArgumentException>(() => KeypadBanner.ForEmulator(1, "é"));
+    }
+
+    [Theory]
+    [InlineData(20, false, true)]
+    [InlineData(21, false, true)]
+    [InlineData(20, true, false)]
+    [InlineData(1, false, false)]
+    [InlineData(12, true, false)]
+    public void OnlySequencedArrowClicksCanReplaceAck(int key, bool held, bool completes)
+    {
+        using var receiver = MessageReceiver.CreateNotificationReceiver(42, KeypadKeyPress.Create(1, 1, key, held));
+        var click = new PartitionBuzzerNotification { Partition = 1, BuzzerType = 9, Duration = 0 };
+        Assert.False(receiver.TryReceive(new ITv2Packet(5, 41, click)));
+        Assert.False(receiver.TryReceive(new ITv2Packet(6, 42, click with { Partition = 2 })));
+        Assert.False(receiver.TryReceive(new ITv2Packet(7, 42, click with { BuzzerType = 10 })));
+        Assert.False(receiver.TryReceive(new ITv2Packet(8, 42, click with { Duration = 1 })));
+        Assert.False(receiver.IsCompleted);
+        Assert.False(receiver.TryReceive(new ITv2Packet(9, 42, click)));
+        Assert.Equal(completes, receiver.IsCompleted);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

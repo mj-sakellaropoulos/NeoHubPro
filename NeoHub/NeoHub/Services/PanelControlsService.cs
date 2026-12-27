@@ -46,6 +46,23 @@ internal sealed partial class PanelControlsService(IPanelStateService panels, IM
             : "Panel accepted the command. Check the target keypad.";
     }
 
+    public Task<string> SendDualBanner(SessionState panel, int partition, int keypad, string text)
+    {
+        var emulator = KeypadBanner.ForEmulator(partition, text);
+        var physical = KeypadBanner.FromLines(partition, keypad, BannerRoute.Both, text, "");
+        return Run(panel, async ct =>
+        {
+            var first = await mediator.Send(new SessionCommand { SessionID = panel.SessionId, MessageData = emulator }, ct);
+            if (!first.Success) return first.ErrorMessage ?? "Partition banner rejected.";
+            // Allow the panel to publish its emulator LCD before targeting the physical keypad.
+            await Task.Delay(900, ct);
+            if (!Connected(panel)) return "Partition banner accepted. Panel disconnected before keypad update.";
+            var second = await mediator.Send(new SessionCommand { SessionID = panel.SessionId, MessageData = physical }, ct);
+            return second.Success ? "Both banner commands acknowledged." :
+                $"Partition banner accepted. Physical keypad update failed. {second.ErrorMessage}";
+        });
+    }
+
     public async Task<PanelCommandResult> SendKeypadAsync(SessionState panel, CommandMessageBase message)
     {
         var accepted = false;
