@@ -44,9 +44,9 @@ For an Ethernet connection using **Session 1** and **Type 2** encryption, collec
 | Subsection | Enable | Disable | Pattern |
 | --- | --- | --- | --- |
 | `[425]` Integration Options 2 | 3 Ethernet, 4 Type 2 encryption, 5 ITv2 protocol | 1 Serial, 2 Cellular, 6–8 | `--345---` |
-| `[426]` Integration Options 3 | 3 Real-time notification, 4 Notification follows poll | 1 UDP polling, 2 TCP polling, 5 Firewall Friendly IP, 6–8 | `--34----` |
+| `[426]` Integration Options 3 | 3 Real-time notification | 1 UDP polling, 2 TCP polling, **4 Notification follows poll**, 5 Firewall Friendly IP, 6–8 | `--3-----` |
 
-**Leave both polling options OFF.** The panel initiates a direct TCP connection to the notification port. On some firmware, the keypad shows `[425]` option 4 without a name. If DLS 5 lists it as reserved or gives it a different function, verify the firmware and driver mapping before writing.
+**Keep option 4 ON in `[851][425]` and OFF in `[851][426]`.** On the HS3128 bench, only option 3 was enabled in `[426]`. The panel initiates a direct TCP connection to the notification port with both polling options disabled. On some firmware, the keypad shows `[425]` option 4 without a name. If DLS 5 lists it as reserved or gives it a different function, verify the firmware and driver mapping before writing.
 
 | Subsection | Setting | Value |
 | --- | --- | --- |
@@ -63,6 +63,29 @@ On the HS3128 bench, **ADC Enable** at `[382]` option 5 was OFF. This setting is
 **Pro versus Neo:** The generic Connections hint lists `[851][700]` for Session 1 Type 2 on Neo. On the HS3128, use the 32-character field at `[851][423]` for Type 2 even though the generic hint also mentions `[423]` for an eight-digit Type 1 code. The DLS access code and installer code are separate credentials.
 
 See the PowerSeries Pro reference manual for [the integration number](https://docs.johnsoncontrols.com/dsc/r/DSC/en-US/PowerSeries-Pro-Reference-Manual/1.3.1/Programming/Programming-descriptions/Communicator-Programming/851-Alternate-Communicator-Programming/Cellular-Options/422-Integration-Identification-Number) and [the Session 1 access code](https://docs.johnsoncontrols.com/dsc/r/DSC/en-US/PowerSeries-Pro-Reference-Manual/1.3.1/Programming/Programming-descriptions/Communicator-Programming/851-Alternate-Communicator-Programming/Cellular-Options/423-Session-1-Integration-Access-Code).
+
+### DLSProNet setup for Event Buffer history (HS3128)
+
+Live events arrive over ITv2. For historical reads, **NeoHubPro connects to the panel** over a separate TCP connection. Check that the NeoHubPro host can reach the panel's DLS port on the private network. An ITv2 session marked **Ready** only confirms the panel-to-server connection.
+
+In **Connections**, edit the matching panel, enable **DLS event history** and save the following settings for that panel. Preserve leading zeros in all IDs and codes.
+
+| NeoHubPro field | Where to find the value |
+| --- | --- |
+| Panel IP address | The panel communicator's LAN address. Section `[851][428]` contains the server address, so do not copy it here. |
+| DLS port | Check [DLS Incoming Port](https://docs.johnsoncontrols.com/dsc/r/DSC/en-US/PowerSeries-Pro-Reference-Manual/1.3.1/Programming/Programming-descriptions/Communicator-Programming/851-Alternate-Communicator-Programming/Programming-Options/012-DLS-Incoming-Port) at `[851][012]`. Enter the decimal TCP port, normally `3062`. |
+| DLS driver | Select **HS3128 · DLS5 (E1 / E3)**. The experimental **DLSProNet (94 / 92)** driver timed out on the HS3128 bench. |
+| DLS panel ID | Check `[404]` (DLS/SA Panel ID). Leave blank if it matches the integration number at `[851][422]`. Otherwise enter the 12 hexadecimal digits from `[404]`. |
+| TLink account | Enter the four hexadecimal digits from the panel's TLink account settings in DLS 5. |
+| DLS access code | Enter the six hexadecimal digits from `[403]`. This is separate from the installer code and the ITv2 Type 2 key. |
+
+Sections `[403]` and `[404]` are under [DLS Programming](https://docs.johnsoncontrols.com/dsc/r/DSC/en-US/PowerSeries-Pro-Reference-Manual/1.3.1/Programming-worksheets/DLS-Programming), outside `[851]`. When editing an existing profile, leave saved credential fields blank to keep their values.
+
+1. Close DLS 5 and wait for any ITv2 initialization reads to finish. A history download can briefly interrupt ITv2 and create connection events in the panel log.
+2. Open **Event Buffer → DLS event history**, select **1 · Main** and click **Read counters** to verify access.
+3. Set **Latest slots** to `10`, leave **Entire buffer** unchecked and click **Read history**. Empty slots can yield fewer than ten events.
+
+See the [DLSProNet guide](docs/DLSProNet.md) for CLI use and troubleshooting, and the [Event Buffer guide](docs/EventBuffer.md) for protocol details.
 
 ## What changed
 
