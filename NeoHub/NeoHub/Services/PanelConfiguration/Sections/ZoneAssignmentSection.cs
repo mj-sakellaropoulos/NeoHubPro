@@ -23,6 +23,7 @@ public class ZoneAssignmentSection : IConfigSection
     /// Raw assignment matrix. _assignments[partitionIndex, zoneIndex] where both are 0-indexed.
     /// </summary>
     public bool[,] Values => _assignments;
+    public bool Verified { get; private set; }
 
     /// <summary>
     /// Snapshot of zone assignments grouped by partition, 1-indexed.
@@ -67,6 +68,8 @@ public class ZoneAssignmentSection : IConfigSection
         int maxPartitions = _capabilities.MaxPartitions;
         int bytesPerPartition = (maxZones + 7) / 8;
 
+        Verified = false;
+        bool complete = true;
         _assignments = new bool[maxPartitions, maxZones];
 
         for (int partition = 1; partition <= maxPartitions; partition++)
@@ -81,12 +84,15 @@ public class ZoneAssignmentSection : IConfigSection
                         SectionAddress = [(ushort)(200 + partition), (ushort)(1 + byteIdx)]
                     }, ct);
 
-                if (response?.SectionData is { Length: >= 1 })
+                if (response is { Module: null, Index: 0, Count: 1, SectionData.Length: 1 } &&
+                    response.SectionAddress.SequenceEqual(new ushort[] { (ushort)(200 + partition), (ushort)(1 + byteIdx) }))
                     data[byteIdx] = response.SectionData[0];
+                else complete = false;
             }
 
             DecodeBitmap(data, partition - 1, maxZones);
         }
+        Verified = complete;
     }
 
     public async Task ReadAsync(SendSectionRead send, int partition, CancellationToken ct)

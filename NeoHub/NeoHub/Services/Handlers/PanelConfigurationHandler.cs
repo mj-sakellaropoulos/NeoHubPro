@@ -86,6 +86,7 @@ namespace NeoHub.Services.Handlers
 
                 var connectionSettings = _connectionSettings.CurrentValue.FindBySessionId(sessionId);
                 var maxZonesSetting = connectionSettings?.MaxZones ?? 0;
+                session.ZoneLimit = maxZonesSetting;
                 var effectiveZones = maxZonesSetting > 0
                     ? Math.Min(capabilities.MaxZones, maxZonesSetting)
                     : capabilities.MaxZones;
@@ -123,7 +124,7 @@ namespace NeoHub.Services.Handlers
                 // Fall back to explicit label pull if no config was read
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_panelState.GetSession(sessionId) != session) return;
-                if (session.Configuration is null)
+                if (session.Configuration?.ZoneDefinitions.Verified != true)
                 {
                     await PullZoneLabelsAsync(sessionId, effectiveZones, cancellationToken);
                     await PullPartitionLabelsAsync(sessionId, capabilities.MaxPartitions, cancellationToken);
@@ -231,45 +232,9 @@ namespace NeoHub.Services.Handlers
                 _panelState.UpdatePartition(sessionId, state);
             }
 
-            // Populate zone state — only non-null zone definitions
-            var zoneDefs = config.ZoneDefinitions.Values;
-            var zoneLabels = config.ZoneLabels.Values;
-            var assignments = config.ZoneAssignments.Values;
-
-            for (int z = 0; z < effectiveZones; z++)
-            {
-                if (z < zoneDefs.Count && zoneDefs[z] == PanelConfiguration.Sections.ZoneDefinition.NullZone)
-                    continue;
-
-                var zoneNum = (byte)(z + 1);
-                var zone = _panelState.GetZone(sessionId, zoneNum)
-                    ?? new ZoneState { ZoneNumber = zoneNum };
-
-                // Labels
-                if (z < zoneLabels.Count)
-                {
-                    var label = zoneLabels[z];
-                    if (!string.IsNullOrEmpty(label))
-                    {
-                        zone.DisplayNameLine1 = label.Length >= 14 ? label[..14].TrimEnd() : label.TrimEnd();
-                        zone.DisplayNameLine2 = label.Length > 14 ? label[14..Math.Min(28, label.Length)].TrimEnd() : null;
-                    }
-                }
-
-                // Partition assignments from config
-                zone.Partitions.Clear();
-                for (int p = 0; p < maxPartitions; p++)
-                {
-                    if (p < assignments.GetLength(0) && z < assignments.GetLength(1) && assignments[p, z])
-                        zone.Partitions.Add((byte)(p + 1));
-                }
-
-                _panelState.UpdateZone(sessionId, zone);
-            }
-
             _logger.LogInformation(
                 "Applied installer config to session state: {Zones} zones, {Partitions} partitions",
-                effectiveZones, maxPartitions);
+                session.Zones.Count, session.Partitions.Count);
         }
 
         private static string FormatLabelLine1(string label) =>
@@ -411,18 +376,12 @@ namespace NeoHub.Services.Handlers
 
         private void ApplyZoneStatus(string sessionId, int maxZones, ModuleZoneStatus response)
         {
-            var zoneDefs = _panelState.GetSession(sessionId)?.Configuration?.ZoneDefinitions.Values;
+            var unused = _panelState.GetSession(sessionId)?.UnusedZones;
             _logger.LogInformation("Zone status: start={Start}, count={Count}, size={Size}, bytes={Bytes}",
                 response.ZoneStart, response.ZoneCount, response.StatusSizeInBytes, response.ZoneStatusBytes.Length);
             foreach (var (zoneNumber, status) in response.DecodeZones(maxZones))
             {
-                var zoneIndex = zoneNumber - 1;
-
-                // Skip null zones when config data is available
-                if (zoneDefs is not null
-                    && zoneIndex < zoneDefs.Count
-                    && zoneDefs[zoneIndex] == PanelConfiguration.Sections.ZoneDefinition.NullZone)
-                    continue;
+                if (unused?.Contains(zoneNumber) == true) continue;
 
                 var zone = _panelState.GetZone(sessionId, zoneNumber)
                     ?? new ZoneState { ZoneNumber = zoneNumber };
@@ -437,7 +396,7 @@ namespace NeoHub.Services.Handlers
                 zone.LastUpdated = DateTime.UtcNow;
 
                 // Partition assignment: keep existing if already populated by config read
-                if (!zone.Partitions.Any())
+                if (!zone.Partitions.Any() && unused == null)
                     zone.Partitions.Add(1);
 
                 _panelState.UpdateZone(sessionId, zone);

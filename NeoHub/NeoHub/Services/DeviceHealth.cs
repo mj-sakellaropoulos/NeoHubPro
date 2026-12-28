@@ -73,6 +73,11 @@ internal sealed class DeviceHealth
                 SessionID = panel.SessionId, MessageData = new CommandRequestMessage { Request = request }
             }, timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
+            // The HS3128 returns 1A instead of an empty 0822 list. A failed
+            // detail query still leaves its advertised category unresolved.
+            if (!response.Success && request is SystemTroubleSummary &&
+                response.PanelResponseCode == 0x1A)
+                return (T)(object)new SystemTroubleSummary { Data = [] };
             if (!response.Success || response.MessageData is not T data)
                 throw new InvalidDataException(response.ErrorMessage ?? "Unexpected panel response.");
             return data;

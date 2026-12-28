@@ -10,6 +10,25 @@ namespace NeoHub.Tests;
 
 public class DeviceHealthTests
 {
+    [Theory]
+    [InlineData("65002A8014060101", "101-0042", "0614802A", "PG9945")]
+    [InlineData("9600016057050201", "150-0001", "05576001", null)]
+    [InlineData("3201FF9FB1010301", "306-8191", "01B19FFF", null)]
+    [InlineData("65002A8015060101", "101-0042", "0615802A", null)]
+    public void PowerGInformationIsSeparateFromIdentity(string record, string id, string code, string? model)
+    {
+        var item = new EnrolledDevice(804, 1, "Wireless zone", 1, record);
+        var panel = new SessionState { SessionId = "fixture" };
+        panel.Inventory = new() { Completed = DateTime.UtcNow, Devices = [item] };
+        var channel = Assert.Single(DeviceChannel.Snapshot(panel));
+        Assert.Equal(item.Id, channel.DeviceId);
+        Assert.Equal(id, channel.PowerGId);
+        Assert.Equal(code, channel.PowerGLabelCode);
+        Assert.Equal(model, channel.DeviceModel);
+        Assert.Null((item with { Section = 903 }).PowerG);
+        Assert.Null((item with { Record = "1122" }).PowerG);
+    }
+
     [Fact]
     public void IdentityFollowsRecordAndRejectsAmbiguity()
     {
@@ -22,6 +41,32 @@ public class DeviceHealthTests
         var panel = new SessionState { SessionId = "fixture" };
         panel.Inventory = new() { Completed = DateTime.UtcNow, Devices = [first, moved] };
         Assert.Empty(DeviceChannel.Snapshot(panel));
+    }
+
+    [Fact]
+    public void IntegratedHostFollowsEnrollmentAndKeepsItsOwnTroubleSlot()
+    {
+        var keypad = new EnrolledDevice(903, 2, "Keypad", 2, "11223344");
+        var host = new EnrolledDevice(903, 461, "HSM2HOST", 1, keypad.Record);
+        var sensor = new EnrolledDevice(804, 10, "Wireless zone", 10, "1122334455667788");
+        List<EnrolledDevice> rows = [host, sensor, keypad];
+        DeviceInventory.CombineHost(rows);
+        var panel = new SessionState { SessionId = "fixture" };
+        panel.Inventory = new() { Completed = DateTime.UtcNow, Devices = rows.ToArray() };
+        panel.Health.Apply([new(new(19, 129), 1, TroubleCondition.Active)], DateTime.UtcNow);
+        var devices = DeviceChannel.Snapshot(panel);
+        Assert.Equal(2, devices.Length);
+        var physical = devices.Single(d => d.DeviceId == keypad.Id);
+        Assert.Equal(461, physical.IntegratedHostAddress);
+        Assert.True(physical.Tamper);
+        Assert.Equal(keypad.Id, devices.Single(d => d.DeviceId == sensor.Id).ParentDeviceId);
+
+        rows = [host, keypad, keypad with { Slot = 3, Address = 3 }];
+        DeviceInventory.CombineHost(rows);
+        Assert.Equal(3, rows.Count);
+        rows = [host, keypad with { Record = "01234567" }];
+        DeviceInventory.CombineHost(rows);
+        Assert.Equal(2, rows.Count);
     }
 
     [Fact]

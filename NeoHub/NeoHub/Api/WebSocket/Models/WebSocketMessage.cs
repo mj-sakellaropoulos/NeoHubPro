@@ -148,6 +148,8 @@ namespace NeoHub.Api.WebSocket.Models
         public NeoHub.Services.DeviceChannel[] Devices { get; init; } = [];
         public NeoHub.Services.PgmChannel[] Pgms { get; init; } = [];
         public VirtualZoneDto[] VirtualZones { get; init; } = [];
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int[]? UnusedZones { get; init; }
         public required List<ZoneDto> Zones { get; init; }
     }
 

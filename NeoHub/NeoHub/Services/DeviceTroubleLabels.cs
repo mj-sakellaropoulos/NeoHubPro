@@ -10,8 +10,11 @@ internal static class DeviceTroubleLabels
     {
         if (entry.Slot == 0) return null;
         var device = entry.Category.Device;
-        if (device == 2 && (inventory.Issues.Length != 0 || inventory.Completed == null)) return null;
-        var matches = inventory.Devices.Where(d => d.Slot == entry.Slot && Matches(d, device)).Take(2).ToArray();
+        if (device == 2 && !inventory.Complete) return null;
+        var matches = inventory.Devices.Where(d =>
+            (d.Slot == entry.Slot && Matches(d, device)) ||
+            (d.IntegratedHost is { } host && host.Slot == entry.Slot && Matches(host, device)))
+            .Take(2).ToArray();
         return matches.Length == 1 ? matches[0] : null;
     }
 
@@ -27,6 +30,7 @@ internal static class DeviceTroubleLabels
             (903, 101) => device == 18,
             (903, 201) => device == 22,
             (903, 301) => device == 17,
+            (903, 461) => device == 19,
             (903, 501) => device == 20,
             (903, 521) => device == 21,
             (903, 551) => device == 30,

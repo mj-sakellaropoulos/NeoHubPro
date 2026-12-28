@@ -12,6 +12,23 @@ public class ZoneDefinitionSection(PanelCapabilities capabilities)
 
     protected override ushort[] GetItemAddress(int item) => [1, (ushort)item];
 
+    // Importing a file or allocating a zero-filled array does not establish
+    // which slots are unused on the connected panel.
+    public bool Verified { get; private set; }
+
+    public override async Task ReadAllAsync(SendSectionRead send, CancellationToken ct)
+    {
+        Verified = false;
+        if (MaxItems is < 1 or > 255) throw new InvalidDataException("Invalid zone count.");
+        var reply = await send(new DSC.TLink.ITv2.Messages.SectionRead
+            { SectionAddress = GetItemAddress(1), Count = (byte)MaxItems }, ct);
+        if (reply is not { Module: null, Index: 0, SectionAddress: [1, 1] } ||
+            reply.Count != MaxItems || reply.SectionData?.Length != MaxItems)
+            throw new InvalidDataException("Incomplete [001] zone definitions. Retaining runtime zones.");
+        Import(reply.SectionData);
+        Verified = true;
+    }
+
     protected override ZoneDefinition[] DeserializeAll(byte[] data, int count)
     {
         var result = new ZoneDefinition[count];

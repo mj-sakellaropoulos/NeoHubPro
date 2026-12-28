@@ -3,6 +3,10 @@
 @using NeoHub.Services.Models
 @using DSC.TLink.ITv2.Messages
 @using static NeoHub.Services.DeviceTroubleLabels
+@using NeoHub.Services.PanelConfiguration
+@inject IPanelConfigurationService Config
+@inject IPanelAccessCodeService Codes
+@inject IDialogService Dialogs
 @inject IPanelStateService Panels
 @inject MediatR.IMediator Mediator
 @inject ILogger<Devices> Log
@@ -24,8 +28,12 @@
             }
         </MudSelect>
         <MudStack Row AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Devices"
+                       Disabled="@(inventoryBusy || health.Reading || snapshot.Reading)" OnClick="RefreshInventory">
+                @(inventoryBusy || snapshot.Reading ? "Reading inventory…" : "Refresh inventory")
+            </MudButton>
             <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Refresh"
-                       Disabled="@(health.Reading || snapshot.Reading)" OnClick="RefreshHealth">
+                       Disabled="@(inventoryBusy || health.Reading || snapshot.Reading)" OnClick="RefreshHealth">
                 @(health.Reading ? "Reading troubles…" : "Refresh health")
             </MudButton>
             <MudText Typo="Typo.body2">
@@ -56,11 +64,15 @@
         }
         else if (snapshot.Attempt == null)
         {
-            <MudAlert Severity="Severity.Info">Inventory requires an installer code in Connections and a successful configuration read.</MudAlert>
+            <MudAlert Severity="Severity.Info">Refresh inventory to read enrollment with an installer code. This does not change panel settings.</MudAlert>
         }
         @if (snapshot.Completed is DateTime time)
         {
             <MudText Typo="Typo.body2">Enrollment records as of @time.ToString("yyyy-MM-dd HH:mm:ss") UTC. Enrollment does not confirm that a device is online.</MudText>
+        }
+        @foreach (var conflict in snapshot.Conflicts)
+        {
+            <MudAlert Severity="Severity.Warning">@conflict</MudAlert>
         }
         @if (snapshot.Issues.Length > 0)
         {
@@ -82,36 +94,70 @@
                 var devices = snapshot.Devices.Where(d => d.Section == section).ToArray();
                 var name = section == 804 ? "PowerG" : "Corbus";
                 <MudTabPanel Text="@($"{name} ({devices.Length})")">
+                    @if (section == 804 && snapshot.Devices.FirstOrDefault(d => d.IsPowerGHost && !snapshot.Ambiguous(d)) is { } gateway)
+                    {
+                        <MudText Typo="Typo.body2" Class="pa-2">PowerG host via Corbus @gateway.Type · slot @gateway.Slot</MudText>
+                    }
                     <MudTable T="EnrolledDevice" Items="@devices" Dense="true" Hover="true" Elevation="0">
                         <HeaderContent>
-                            <MudTh>Device type</MudTh><MudTh>Slot</MudTh><MudTh>Health</MudTh><MudTh>Section</MudTh><MudTh>Enrollment (hex)</MudTh><MudTh>Device ID</MudTh>
+                            <MudTh>Device type</MudTh>
+                            @if (section == 804)
+                            {
+                                <MudTh>PowerG ID</MudTh>
+                            }
+                            <MudTh>Slot</MudTh><MudTh>Health</MudTh><MudTh>Section</MudTh><MudTh>Enrollment (hex)</MudTh><MudTh>NeoHub device ID</MudTh>
                         </HeaderContent>
                         <RowTemplate>
                             <MudTd DataLabel="Device type">@context.Type
+                                @if (context.IntegratedHost is { } host)
+                                {
+                                    <MudText Typo="Typo.body2" Class="ml-3">
+                                        <MudIcon Icon="@Icons.Material.Filled.SubdirectoryArrowRight" Size="Size.Small" />
+                                        Integrated PowerG host [@host.Section][000][@host.Address]
+                                    </MudText>
+                                }
                                 @if (context.ZoneLabel(Panels.GetSession(id)) is { } label)
                                 {
                                     <MudText Typo="Typo.caption">@label</MudText>
                                 }
                             </MudTd>
+                            @if (section == 804)
+                            {
+                                <MudTd DataLabel="PowerG ID">
+                                    @if (context.PowerG is { } pg)
+                                    {
+                                        <MudText Typo="Typo.body2">@pg.EnrollmentId @pg.Model</MudText>
+                                        <MudText Typo="Typo.caption">Label code @pg.LabelCode</MudText>
+                                    }
+                                    else
+                                    {
+                                        <MudText Typo="Typo.caption">Unknown</MudText>
+                                    }
+                                </MudTd>
+                            }
                             <MudTd DataLabel="Slot">@context.Slot</MudTd>
                             <MudTd DataLabel="Health">
-                                @if (byDevice.TryGetValue(context, out var reports))
+                                @if (snapshot.Ambiguous(context))
+                                {
+                                    <MudText Typo="Typo.body2">Identity unresolved</MudText>
+                                }
+                                else if (byDevice.TryGetValue(context, out var reports))
                                 {
                                     @foreach (var report in reports)
                                     {
                                         <MudChip T="string" Size="Size.Small" Color="@StateColor(report)">
-                                            @Reason(report.Entry.Category.Trouble) · @StateLabel(report)
+                                            @(report.Entry.Category.Device == 19 ? "PowerG host · " : "")@Reason(report.Entry.Category.Trouble) · @StateLabel(report)
                                         </MudChip>
                                     }
                                 }
                                 else
                                 {
-                                    <MudText Typo="Typo.body2">@(health.Incomplete ? "Unknown" : "No matched trouble")</MudText>
+                                    <MudText Typo="Typo.body2">@(health.Incomplete || !snapshot.Complete ? "Unknown" : "No matched trouble")</MudText>
                                 }
                             </MudTd>
                             <MudTd DataLabel="Section">@($"[{context.Section}][000][{context.Address:000}]")</MudTd>
                             <MudTd DataLabel="Enrollment data">@context.Record</MudTd>
-                            <MudTd DataLabel="Device ID">@context.Id</MudTd>
+                            <MudTd DataLabel="NeoHub device ID">@context.Id</MudTd>
                         </RowTemplate>
                         <NoRecordsContent>
                             <MudText>@(snapshot.Completed == null || snapshot.Issues.Length != 0 ? "No confirmed records available." : $"No {name} devices enrolled.")</MudText>
@@ -171,6 +217,59 @@
         var match = Resolve(snapshot, entry);
         return match == null ? $"{Device(entry.Category.Device)} {entry.Slot} (unmatched)"
             : $"{(match.Section == 804 ? "PowerG" : "Corbus")} · {match.Type} {match.Slot}";
+    }
+
+    private bool inventoryBusy;
+
+    private async Task RefreshInventory()
+    {
+        if (inventoryBusy) return;
+        var target = id;
+        var panel = Panels.GetSession(target);
+        if (panel is not { IsInitialized: true, ConnectionPhase: ConnectionPhase.Connected })
+        {
+            notice = "Wait for panel initialization.";
+            return;
+        }
+        inventoryBusy = true;
+        notice = null;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, panel.Disconnected.Token);
+        try
+        {
+            var code = await Dialogs.ResolveAccessCodeAsync(Codes, target, PanelAccessCodeKind.Installer);
+            if (string.IsNullOrEmpty(code) || target != id || Panels.GetSession(target) != panel) return;
+            if (panel.IsInProgrammingMode || !panel.ConfigLock.Wait(0))
+            {
+                notice = "Panel busy. Try again after the current operation.";
+                return;
+            }
+            try
+            {
+                var result = await Config.ExecuteInConfigModeAsync(target, code, false, async () =>
+                {
+                    await DeviceInventory.ReadAsync(panel, async (request, token) =>
+                    {
+                        var reply = await Mediator.Send(new DSC.TLink.ITv2.MediatR.SessionCommand
+                        {
+                            SessionID = target, MessageData = request
+                        }, token);
+                        return reply.Success ? reply.MessageData as SectionReadResponse : null;
+                    }, Log, linked.Token);
+                    return new SectionResult(true);
+                }, linked.Token);
+                if (target == id) notice = result.Success
+                    ? panel.Inventory.Complete ? "Inventory refreshed." : "Inventory read incomplete. Check details below."
+                    : result.ErrorMessage ?? "Inventory unavailable.";
+            }
+            finally { panel.ConfigLock.Release(); }
+        }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Log.LogWarning("Inventory refresh interrupted: {Reason}", ex.GetType().Name);
+            notice = "Inventory refresh interrupted. Check the connection.";
+        }
+        finally { inventoryBusy = false; Refresh(); }
     }
 
     private async Task RefreshHealth()

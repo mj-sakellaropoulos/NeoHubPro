@@ -35,6 +35,10 @@ sequenceDiagram
 
 Startup reads enrollment during installer configuration even when cached labels are reused. **Refresh health** runs only the trouble queries. It works without installer access and cannot discover a newly enrolled module. System and unmatched trouble reports remain visible even without an inventory.
 
+**Refresh inventory** reads enrollment separately and prompts for installer access when needed. A full **Read Panel** also reconciles runtime zones after a complete [001] response. Without verified definitions, the panel can initially report every supported slot. Home Assistant retires contacts and bypass switches only for explicitly unused slots in the corresponding session.
+
+For the trouble summary (`0x0822`), a panel reply of `0x1A` means the requested list is empty. Failed reads still leave health incomplete. Matching enrollment records are flagged separately and do not invalidate unrelated devices. An integrated host is resolved before duplicate detection.
+
 Set the interval in **Connections** per panel. The default is 60 minutes. Zero disables scheduled scans while retaining startup reads, manual health refresh and live updates. The scheduler checks every 15 seconds. It waits for an initialized, idle panel with at least one disarmed partition, no exit delay and all other partitions disarmed or unknown. When both reads are due, it checks health first and rechecks eligibility before entering installer configuration.
 
 ## Enrollment reads
@@ -63,6 +67,23 @@ The reader stops the affected family on a mismatched or rejected batch and conti
 | 601–632 | Wireless key | 4, 37 |
 | 701–716 | Wireless keypad | 2, 32, 33 |
 
+#### PowerG identification
+
+The Devices page shows the PowerG enrollment ID and hexadecimal label code alongside the separate NeoHub device ID. The PowerG ID matched seven wireless zones and one wireless key on an HS3128. A PG9945 package QR code provided an independent check of the label code.
+
+| Byte offsets | Interpretation |
+| --- | --- |
+| 0–1 | Little-endian prefix, formatted as three decimal digits |
+| 2–5 | Little-endian 32-bit package code, displayed as eight hex digits (QR field `q`) |
+| 2–3, low 13 bits | Observed four-digit decimal suffix. Combine with the prefix for QR field `g` |
+| 6–7 | Unknown. An enrollment counter and flags have not been established. |
+
+Synthetic example: `65 00 2A 80 14 06 01 01` yields `q=0614802A` and `g=101-0042`. The QR field `e` matched the printed manufacturing serial on the sample box. No corresponding serial field has been identified in this enrollment record.
+
+The low-13-bit interpretation cannot represent suffixes above 8191. The upper 19 bits of the package code have no confirmed independent meaning. The observed combination of prefix 101 and high word `0614` is associated with PG9945 contacts. Treat this model lookup as provisional. Other combinations retain the generic family. Further samples should include different production runs and devices with independently verified suffixes above 8191.
+
+The WebSocket fields `powerg_id`, `powerg_label_code` and `device_model` are optional display metadata. They do not change the fingerprint, device hierarchy or registry identifiers. Redact the IDs, package codes and QR data in shared captures.
+
 ### Corbus · section 903 · four bytes per record
 
 | Enrollment indices | Family | Matching trouble classes |
@@ -71,7 +92,8 @@ The reader stops the affected family on a mismatched or rejected batch and conti
 | 101–115 | Zone expander | 18 |
 | 201–216 | Output module | 22 |
 | 301–315 | 8 I/O expander | 17 |
-| 461 and 481 | Two separate single-module ranges | Unresolved |
+| 461 | HSM2HOST serial field | May share the enrollment of a wired RF keypad |
+| 481 | Single module | Unresolved |
 | 501–504 | Power supply | 20 |
 | 521–524 | High-current output | 21 |
 | 551–554 | 3 A power supply | 30 |
@@ -89,13 +111,17 @@ flowchart TD
     E -->|Yes| S[Skip empty slot]
     E -->|No| F[Derive bus and family slot from address]
     F --> I[Compute fingerprint from raw bytes]
-    I --> D{Unique on this bus?}
+    I --> H{Exactly one keypad and one matching host?}
+    H -->|Yes| K[Keep keypad with integrated host] --> M
+    H -->|No| D{Unique on this bus?}
     D -->|No| W[Flag duplicate and omit both from export]
     D -->|Yes| M[Match health by class and slot]
     M --> A[Export device and diagnostic state]
 ```
 
-Changing a label or moving a device preserves the ID only if the record bytes stay identical. A changed byte creates a new fingerprint. Identical records on one bus cannot be distinguished reliably. NeoHubPro flags them and excludes every duplicate from export. The fingerprint is provisional until the serial, model and mutable fields are understood.
+Changing a label or moving a device preserves the ID only if the record bytes stay identical. A changed byte creates a new fingerprint. On an HS3128 with an HS2LCDRFPRO9, the HSM2HOST serial at [903][000][461] matched the keypad even though the standalone host showed unenrolled. NeoHubPro interprets this exact pair as one physical keypad with an integrated radio. Other collisions remain unresolved and excluded from export.
+
+The keypad keeps its enrollment ID. Its integrated host accepts transceiver trouble class 19 at host slot 1 independently of the keypad slot. The API publishes `is_powerg_host` and `integrated_host_address`. PowerG devices reference the host through `parent_device_id`. This describes logical enrollment and does not identify individual RF repeater paths. A distinct host enrollment remains separate. The fingerprint is provisional until the serial, model and mutable fields are understood.
 
 The WebSocket full state includes `devices` for each session. A `devices_update` replaces that session’s entire list. Consumers should match by `device_id` rather than array position. Raw enrollment bytes stay out of this export. The local Devices page displays them for comparison, so redact both records and fingerprints from public captures.
 

@@ -36,7 +36,46 @@ namespace NeoHub.Services.Models
         public int MaxPartitions { get; set; }
         public int MaxUsers { get; set; }
         public Dictionary<byte, PartitionState> Partitions { get; } = new();
-        public Dictionary<byte, ZoneState> Zones { get; } = new();
+        public Dictionary<byte, ZoneState> Zones { get; private set; } = new();
+        internal object ZoneGate { get; } = new();
+        internal int ZoneLimit { get; set; }
+        internal int[]? UnusedZones { get; private set; }
+
+        internal void ApplyZones(PanelConfigurationState config)
+        {
+            if (!config.ZoneDefinitions.Verified || config.ZoneDefinitions.Values.Count != MaxZones) return;
+            var defs = config.ZoneDefinitions.Values;
+            var labels = config.ZoneLabels.Values;
+            var assignments = config.ZoneAssignments.Values;
+            lock (ZoneGate)
+            {
+                var next = new Dictionary<byte, ZoneState>();
+                var unused = new List<int>();
+                for (int z = 0; z < MaxZones; z++)
+                {
+                    if (defs[z] == PanelConfiguration.Sections.ZoneDefinition.NullZone)
+                    {
+                        unused.Add(z + 1);
+                        continue;
+                    }
+                    if (ZoneLimit > 0 && z >= ZoneLimit) continue;
+                    var number = (byte)(z + 1);
+                    var zone = Zones.GetValueOrDefault(number) ?? new ZoneState { ZoneNumber = number };
+                    if (z < labels.Count && !string.IsNullOrEmpty(labels[z]))
+                    {
+                        var label = labels[z];
+                        zone.DisplayNameLine1 = label[..Math.Min(14, label.Length)].TrimEnd();
+                        zone.DisplayNameLine2 = label.Length > 14 ? label[14..Math.Min(28, label.Length)].TrimEnd() : null;
+                    }
+                    if (config.ZoneAssignments.Verified)
+                        zone.Partitions = Enumerable.Range(0, assignments.GetLength(0))
+                            .Where(p => assignments[p, z]).Select(p => (byte)(p + 1)).ToList();
+                    next[number] = zone;
+                }
+                UnusedZones = unused.ToArray();
+                Zones = next;
+            }
+        }
 
         /// <summary>
         /// User slots and user-read operation state. Parallels <see cref="Configuration"/>.

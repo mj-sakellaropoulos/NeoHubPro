@@ -219,6 +219,7 @@ namespace NeoHub.Api.WebSocket
                     {
                         SessionId = sessionId,
                         Name = sessionId,
+                        UnusedZones = _panelState.GetSession(sessionId)?.UnusedZones,
                         Devices = DeviceChannel.Snapshot(_panelState.GetSession(sessionId)),
                         Pgms = Pgms(sessionId),
                         VirtualZones = VirtualZones(sessionId),

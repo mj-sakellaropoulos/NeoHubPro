@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using DSC.TLink.ITv2.MediatR;
 using DSC.TLink.ITv2.Messages;
 using MediatR;
@@ -8,8 +9,33 @@ using NeoHub.Services.Settings;
 
 namespace NeoHub.Services;
 
+internal sealed record PowerGIdentification(string EnrollmentId, string LabelCode, string? Model)
+{
+    // Observed combinations only. The high word alone is not a verified model field.
+    private static readonly Dictionary<(ushort Prefix, ushort HighWord), string> Models = new()
+    {
+        [(101, 0x0614)] = "PG9945"
+    };
+
+    public static PowerGIdentification? Decode(ReadOnlySpan<byte> record)
+    {
+        if (record.Length != 8) return null;
+        var prefix = BinaryPrimitives.ReadUInt16LittleEndian(record);
+        var code = BinaryPrimitives.ReadUInt32LittleEndian(record[2..]);
+        if (prefix is 0 or > 999 || code is 0 or uint.MaxValue) return null;
+        // Matches the eight observed enrollments. Retain all bits for comparison.
+        var suffix = code & 0x1FFF;
+        return new(FormattableString.Invariant($"{prefix:D3}-{suffix:D4}"), code.ToString("X8"),
+            Models.GetValueOrDefault((prefix, (ushort)(code >> 16))));
+    }
+}
+
 internal record EnrolledDevice(int Section, int Address, string Type, int Slot, string Record)
 {
+    public PowerGIdentification? PowerG => Section == 804 && Record.Length == 16
+        ? PowerGIdentification.Decode(Convert.FromHexString(Record)) : null;
+    public EnrolledDevice? IntegratedHost { get; init; }
+    public bool IsPowerGHost => IntegratedHost != null || (Section == 903 && Address == 461);
     public string Bus => Section == 804 ? "PowerG" : "Corbus";
     // Keep the address out of identity so moving a device preserves its history.
     public string Id => $"{Bus}-{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Convert.FromHexString(Record)))[..24]}";
@@ -33,6 +59,9 @@ internal record InventorySnapshot
     public EnrolledDevice[] Devices { get; init; } = [];
     public string[] Issues { get; init; } = [];
     public bool Reading { get; init; }
+    public string[] Conflicts { get; init; } = [];
+    public bool Complete => Completed.HasValue && Issues.Length == 0 && !Reading;
+    public bool Ambiguous(EnrolledDevice device) => Devices.Count(d => d.Id == device.Id) > 1;
 }
 
 internal static class DeviceInventory
@@ -44,7 +73,7 @@ internal static class DeviceInventory
     [
         new(903, 1, 16, "Keypad"), new(903, 101, 15, "Zone expander"),
         new(903, 201, 16, "Output module"), new(903, 301, 15, "8 I/O expander"),
-        new(903, 461, 1, "Module"), new(903, 481, 1, "Module"),
+        new(903, 461, 1, "HSM2HOST"), new(903, 481, 1, "Module"),
         new(903, 501, 4, "Power supply"), new(903, 521, 4, "High-current output"),
         new(903, 551, 4, "3 A power supply"), new(903, 601, 8, "Corbus repeater"),
         new(804, 1, 248, "Wireless zone"), new(804, 521, 8, "Repeater"),
@@ -92,11 +121,20 @@ internal static class DeviceInventory
                     offset += count;
                 }
             }
+            var recordCount = rows.Count;
+            CombineHost(rows);
+            var conflicts = new List<string>();
             foreach (var duplicate in rows.GroupBy(d => d.Id).Where(g => g.Count() > 1))
-                issues.Add($"Duplicate {duplicate.First().Bus} enrollment at addresses {string.Join(", ", duplicate.Select(d => d.Address))}. Identity unresolved.");
+            {
+                var locations = string.Join(", ", duplicate.Select(d => $"{d.Address} ({d.Type} slot {d.Slot})"));
+                var detail = $"Matching {duplicate.First().Bus} records at {locations}. Identity unresolved. Only these records are excluded from Home Assistant.";
+                conflicts.Add(detail);
+                log.LogWarning("{Conflict}", detail);
+            }
             panel.Inventory = new() { Attempt = DateTime.UtcNow, Completed = DateTime.UtcNow,
-                Devices = rows.ToArray(), Issues = issues.ToArray() };
-            log.LogInformation("Device inventory returned {Count} records, {Errors} incomplete groups", rows.Count, issues.Count);
+                Devices = rows.ToArray(), Issues = issues.ToArray(), Conflicts = conflicts.ToArray() };
+            log.LogInformation("Device inventory returned {Records} records, {Count} devices, {Errors} incomplete groups",
+                recordCount, rows.Count, issues.Count);
         }
         catch (Exception ex)
         {
@@ -104,6 +142,20 @@ internal static class DeviceInventory
             ct.ThrowIfCancellationRequested();
             log.LogWarning(ex, "Device inventory interrupted");
         }
+    }
+
+    // The RF keypad reports its own enrollment again in the HSM2HOST serial field.
+    // A third match or a different pair of roles is still an identity conflict.
+    internal static void CombineHost(List<EnrolledDevice> rows)
+    {
+        var host = rows.FirstOrDefault(d => d.Section == 903 && d.Address == 461);
+        if (host == null) return;
+        var matches = rows.Where(d => d.Id == host.Id).ToArray();
+        if (matches.Length != 2) return;
+        var keypad = matches.FirstOrDefault(d => d.Section == 903 && d.Type == "Keypad");
+        if (keypad == null) return;
+        rows[rows.IndexOf(keypad)] = keypad with { IntegratedHost = host };
+        rows.Remove(host);
     }
 }
 

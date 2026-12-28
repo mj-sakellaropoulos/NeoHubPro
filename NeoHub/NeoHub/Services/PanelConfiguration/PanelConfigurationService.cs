@@ -121,7 +121,16 @@ public class PanelConfigurationService : IPanelConfigurationService
         config.CachedAt = cache?.ReusedAt;
         if (_options.CurrentValue.CachePanelConfiguration) cache?.Save();
 
-        _panelState.UpdateSession(sessionId, s => s.Configuration = config);
+        _panelState.UpdateSession(sessionId, s =>
+        {
+            s.Configuration = config;
+            s.ApplyZones(config);
+        });
+        if (session.IsInitialized && config.ZoneDefinitions.Verified)
+        {
+            _logger.LogInformation("Refreshed runtime zone list: {Count} configured zones", session.Zones.Count);
+            _panelState.OnConfigurationComplete(sessionId);
+        }
         _logger.LogInformation("Panel configuration read complete");
     }
 

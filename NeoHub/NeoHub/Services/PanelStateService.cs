@@ -133,7 +133,11 @@ namespace NeoHub.Services
         public void UpdateZone(string sessionId, ZoneState zone)
         {
             var session = GetOrCreateSession(sessionId);
-            session.Zones[zone.ZoneNumber] = zone;
+            lock (session.ZoneGate)
+            {
+                if (session.UnusedZones?.Contains(zone.ZoneNumber) == true) return;
+                session.Zones[zone.ZoneNumber] = zone;
+            }
             session.LastUpdated = DateTime.UtcNow;
             session.LastMessageAt = DateTime.UtcNow;
 

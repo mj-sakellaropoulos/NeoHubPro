@@ -81,7 +81,11 @@ namespace DSC.TLink.ITv2.MediatR
                             detail += " · Check text format. Try UTF-8.";
                     }
                     else if (Enum.IsDefined(errorResponse.ResponseCode)) detail += $": {description}";
-                    _logger.LogWarning("{Rejection}", detail);
+                    if (request.MessageData is CommandRequestMessage { Request: SystemTroubleSummary } &&
+                        errorResponse.ResponseCode == CommandResponseCode.NoTroublesPresentForRequestedType)
+                        _logger.LogDebug("No troubles reported by the system summary");
+                    else
+                        _logger.LogWarning("{Rejection}", detail);
                     return new SessionResponse { Success = false, PanelResponseCode = (byte)errorResponse.ResponseCode, ErrorMessage = detail };
                 }
 
