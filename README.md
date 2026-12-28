@@ -39,7 +39,26 @@ For an Ethernet connection using **Session 1** and **Type 2** encryption, collec
 
 1. **Find the integration number.** On an LCD keypad, enter `[*][8]`, your installer code, then `[851][422]`. Copy all 12 characters exactly, including letters and leading zeros. Exit programming with `[#]` until the normal display returns. In NeoHubPro, open **Connections** and match this value to **Integration number (Session ID)**.
 2. **Find the Session 1 key.** In DLS 5, upload the current settings from the panel and search for `851` or **Session 1 Integration Options**. Locate **Integration Access Code** at `[851][423]`. If the value is masked, obtain it from the installer or securely provision a unique 32-character hexadecimal key for the unused session. Save the same value in NeoHubPro under **Encryption Type → Type 2** and **Type 2 Access Code**. Keep the key private.
-3. **Check the destination.** In DLS 5, check **Integration Server IP** at `[851][428]` against the NeoHubPro host's LAN address. For a session using the notification port, check `[851][429]` against the TCP listener (default `3072`). Port `8080` serves the web UI. After leaving programming, confirm the matching session completes its handshake and reaches **Ready**.
+3. **Configure Session 1.** Use the Ethernet settings below. On the keypad, enter `[*][8]`, your installer code, then `[851]` and the subsection number. The toggle patterns show options 1 through 8 from left to right. A dash means OFF.
+
+| Subsection | Enable | Disable | Pattern |
+| --- | --- | --- | --- |
+| `[425]` Integration Options 2 | 3 Ethernet, 4 Type 2 encryption, 5 ITv2 protocol | 1 Serial, 2 Cellular, 6–8 | `--345---` |
+| `[426]` Integration Options 3 | 3 Real-time notification, 4 Notification follows poll | 1 UDP polling, 2 TCP polling, 5 Firewall Friendly IP, 6–8 | `--34----` |
+
+**Leave both polling options OFF.** The panel initiates a direct TCP connection to the notification port. On some firmware, the keypad shows `[425]` option 4 without a name. If DLS 5 lists it as reserved or gives it a different function, verify the firmware and driver mapping before writing.
+
+| Subsection | Setting | Value |
+| --- | --- | --- |
+| `[427]` | Polling interval | `00005` seconds |
+| `[428]` | Integration server IP | NeoHubPro host's LAN address reachable from the panel. Replace the example `192.0.2.10` with your host address. |
+| `[429]` | Notification port | `03072` by default. Match the NeoHubPro TCP listener. |
+| `[430]` | Polling port | Leave at `03073`. Polling is disabled. |
+| `[431]` | Server DNS name | Leave blank when using the IP address in `[428]`. |
+
+Enter ports in decimal. Port `8080` serves the web UI. Exit programming with `[#]` and confirm the matching session reaches **Ready** in **Connections**.
+
+On the HS3128 bench, **ADC Enable** at `[382]` option 5 was OFF. This setting is outside `[851]`. Check existing monitoring requirements before changing it on another installation.
 
 **Pro versus Neo:** The generic Connections hint lists `[851][700]` for Session 1 Type 2 on Neo. On the HS3128, use the 32-character field at `[851][423]` for Type 2 even though the generic hint also mentions `[423]` for an eight-digit Type 1 code. The DLS access code and installer code are separate credentials.
 
