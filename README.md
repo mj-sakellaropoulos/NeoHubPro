@@ -4,14 +4,15 @@ NeoHubPro connects an alarm panel to a local web interface and Home Assistant. I
 
 **Hardware coverage** — Only the HS3128 has been tested with this fork. Other PowerSeries Pro models and panels supported by upstream NeoHub are likely to work, but available commands, configuration layouts and firmware behavior can differ. Some features still need hardware verification even on the HS3128.
 
-## Disclaimer, maintenance and stability
+## Disclaimer, maintenance, stability and other notes
 
 - This software is not a life-safety device. As stated in the GPLv3, this software has NO WARRANTY. Use at your own risk.
 - The fork was developed by Codex 6.3 Astra Light and minimal human intervention. I simply added the features that I needed to finish my personal setup, but I will not be dedicating any time to maintaining this.
     - I may considering cleaning up the changes and upstreaming the changes at a later date.
     - I will not be publishing Docker images or any ready to use binaries.
 - As of Dec. 26th 2026, most things seem to work stable on an bench-top test setup of HS3128. Your mileage may vary on other panels.
-    - PowerSeries Pro panels have been available on Ebay at low-cost. They have more Zones, Users, PGMs, etc and a built-in communicator and Ethernet port, with the caveat that only Pro keypads can be reliably used on Pro panels (HS2LCDPRO and HS2LCDRFPRO9) which are more expensive and harder to source.
+    - The virtual Keypad is still unstable with keypresses being missed, I would only use it for basic tasks.
+- PowerSeries Pro panels have been available on Ebay at low-cost. They have more Zones, Users, PGMs, etc and a built-in communicator and Ethernet port, with the caveat that only Pro keypads can be reliably used on Pro panels (HS2LCDPRO and HS2LCDRFPRO9) which are more expensive and harder to source.
   
 ## Screenshots
 
@@ -35,28 +36,31 @@ The web interface and WebSocket endpoint can operate the panel. Restrict access 
 
 ### HS3128 integration details (PowerSeries Pro)
 
-For an Ethernet connection using **Session 1** and **Type 2** encryption, collect two values from communicator section `[851]`. Reading the integration number does not require changing the panel. Before editing, back up the panel and confirm the session is free. Changing a shared access code can disconnect an existing service.
+**DLS 5 is optional.** You can read the ITv2 and event history connection settings from the LCD keypad. Enter `[*][8]` followed by the **panel installer code** to open installer programming. Before editing, back up the panel and confirm the session is free. Changing a shared access code can disconnect an existing service.
 
-1. **Find the integration number.** On an LCD keypad, enter `[*][8]`, your installer code, then `[851][422]`. Copy all 12 characters exactly, including letters and leading zeros. Exit programming with `[#]` until the normal display returns. In NeoHubPro, open **Connections** and match this value to **Integration number (Session ID)**.
-2. **Find the Session 1 key.** In DLS 5, upload the current settings from the panel and search for `851` or **Session 1 Integration Options**. Locate **Integration Access Code** at `[851][423]`. If the value is masked, obtain it from the installer or securely provision a unique 32-character hexadecimal key for the unused session. Save the same value in NeoHubPro under **Encryption Type → Type 2** and **Type 2 Access Code**. Keep the key private.
-3. **Configure Session 1.** Use the Ethernet settings below. On the keypad, enter `[*][8]`, your installer code, then `[851]` and the subsection number. The toggle patterns show options 1 through 8 from left to right. A dash means OFF.
+1. **Find the integration number.** Open `[851][422]`. Note all 12 characters, this should match the auto-detected entry in **Connections → Integration number (Session ID)** in NeoHubPro.
+2. **Find the Session 1 key.** Open `[851][423]` (Integration Access Code). Note all 32 characters. For security, it is ideal to change this from the default of `12345678123456781234567812345678`.
+3. **Configure Session 1.** Use the Ethernet settings below under `[851]`. The toggle patterns show options 1 through 8 from left to right. A dash means OFF.
 
-| Subsection | Enable | Disable | Pattern |
-| --- | --- | --- | --- |
-| `[425]` Integration Options 2 | 3 Ethernet, 4 Type 2 encryption, 5 ITv2 protocol | 1 Serial, 2 Cellular, 6–8 | `--345---` |
-| `[426]` Integration Options 3 | 3 Real-time notification | 1 UDP polling, 2 TCP polling, **4 Notification follows poll**, 5 Firewall Friendly IP, 6–8 | `--3-----` |
+| Section | Subsection | Enable | Disable | Pattern |
+| --- | ---        | --- | --- | --- |
+| `[851]` | `[425]` Integration Options 2 | 3 Ethernet, 4 Type 2 encryption, 5 ITv2 protocol | 1 Serial, 2 Cellular, 6–8 | `--345---` |
+| `[851]` | `[426]` Integration Options 3 | 3 Real-time notification | 1 UDP polling, 2 TCP polling, **4 Notification follows poll**, 5 Firewall Friendly IP, 6–8 | `--3-----` |
 
 **Keep option 4 ON in `[851][425]` and OFF in `[851][426]`.** On the HS3128 bench, only option 3 was enabled in `[426]`. The panel initiates a direct TCP connection to the notification port with both polling options disabled. On some firmware, the keypad shows `[425]` option 4 without a name. If DLS 5 lists it as reserved or gives it a different function, verify the firmware and driver mapping before writing.
 
-| Subsection | Setting | Value |
-| --- | --- | --- |
-| `[427]` | Polling interval | `00005` seconds |
-| `[428]` | Integration server IP | NeoHubPro host's LAN address reachable from the panel. Replace the example `192.0.2.10` with your host address. |
-| `[429]` | Notification port | `03072` by default. Match the NeoHubPro TCP listener. |
-| `[430]` | Polling port | Leave at `03073`. Polling is disabled. |
-| `[431]` | Server DNS name | Leave blank when using the IP address in `[428]`. |
+| Section | Subsection | Setting | Value |
+| ---     | --- | --- | --- |
+| `[851]` | `[427]` | Polling interval | `00005` seconds |
+| `[851]` | `[428]` | Integration server IP | NeoHubPro host's LAN address reachable from the panel. Replace the example `192.0.2.10` with your host address. |
+| `[851]` | `[429]` | Notification port | `03072` by default. Match the NeoHubPro TCP listener. |
+| `[851]` | `[430]` | Polling port | Leave at `03073`. Polling is disabled. |
+| `[851]` | `[431]` | Server DNS name | Leave blank when using the IP address in `[428]`. |
+| `[851]` | `[432]` | Outgoing port | `03076` **Change this from the default!** |
 
-Enter ports in decimal. Port `8080` serves the web UI. Exit programming with `[#]` and confirm the matching session reaches **Ready** in **Connections**.
+Enter ports in decimal. Exit programming with `[#]`. If your settings are correct, the ethernet port should become Active and the panel will start reaching out to NeoHubPro. As soon as the connection is detected, NeoHubPro will add a placeholder entry in the **Connections** page and start reading Panel configuration.
+
+If you have changed the ITv2 Encryption Key in section `[851].[423]`, the automatic pull will not work until you update the value.
 
 On the HS3128 bench, **ADC Enable** at `[382]` option 5 was OFF. This setting is outside `[851]`. Check existing monitoring requirements before changing it on another installation.
 
@@ -76,12 +80,12 @@ In **Connections**, edit the matching panel, enable **DLS event history** and sa
 | DLS port | Check [DLS Incoming Port](https://docs.johnsoncontrols.com/dsc/r/DSC/en-US/PowerSeries-Pro-Reference-Manual/1.3.1/Programming/Programming-descriptions/Communicator-Programming/851-Alternate-Communicator-Programming/Programming-Options/012-DLS-Incoming-Port) at `[851][012]`. Enter the decimal TCP port, normally `3062`. |
 | DLS driver | Select **HS3128 · DLS5 (E1 / E3)**. The experimental **DLSProNet (94 / 92)** driver timed out on the HS3128 bench. |
 | DLS panel ID | Check `[404]` (DLS/SA Panel ID). Leave blank if it matches the integration number at `[851][422]`. Otherwise enter the 12 hexadecimal digits from `[404]`. |
-| TLink account | Enter the four hexadecimal digits from the panel's TLink account settings in DLS 5. |
-| DLS access code | Enter the six hexadecimal digits from `[403]`. This is separate from the installer code and the ITv2 Type 2 key. |
+| TLink account | Read the four-digit hexadecimal **TLink access code** at `[851][011]`, also called the [Communicator Installer Code](https://docs.johnsoncontrols.com/dsc/r/DSC/en-US/PowerSeries-Pro-Reference-Manual/1.3.1/Programming/Programming-descriptions/Communicator-Programming/851-Alternate-Communicator-Programming/Programming-Options/011-Communicator-Installer-Code). The default is `CAFE`. This is separate from the panel installer code used with `[*][8]`. |
+| DLS access code | Read the six hexadecimal digits at `[403]`. The HS3128 default is `312800`. |
 
 Sections `[403]` and `[404]` are under [DLS Programming](https://docs.johnsoncontrols.com/dsc/r/DSC/en-US/PowerSeries-Pro-Reference-Manual/1.3.1/Programming-worksheets/DLS-Programming), outside `[851]`. When editing an existing profile, leave saved credential fields blank to keep their values.
 
-1. Close DLS 5 and wait for any ITv2 initialization reads to finish. A history download can briefly interrupt ITv2 and create connection events in the panel log.
+1. Use the values currently programmed on the panel, which may differ from the defaults. Exit installer programming with `[#]` until the normal display returns. Close DLS 5 if it is running and let ITv2 initialization finish. A history download can briefly interrupt ITv2 and create connection events in the panel log.
 2. Open **Event Buffer → DLS event history**, select **1 · Main** and click **Read counters** to verify access.
 3. Set **Latest slots** to `10`, leave **Entire buffer** unchecked and click **Read history**. Empty slots can yield fewer than ten events.
 
