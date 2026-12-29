@@ -57,8 +57,9 @@ namespace NeoHub.Services.Handlers
             for (int i = 0; i < msg.Labels.Length; i++)
             {
                 var zoneNumber = (byte)(msg.Start + i);
-                var zone = _service.GetZone(sessionId, zoneNumber)
-                    ?? new ZoneState { ZoneNumber = zoneNumber };
+                var zone = _service.GetZone(sessionId, zoneNumber);
+                if (zone == null && _service.GetSession(sessionId)?.Inventory.Deferred == true) continue;
+                zone ??= new ZoneState { ZoneNumber = zoneNumber };
 
                 zone.DisplayNameLine1 = msg.Labels[i].Substring(0, 14).Trim();
                 zone.DisplayNameLine2 = msg.Labels[i].Substring(14, 14).Trim();

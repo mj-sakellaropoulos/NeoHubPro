@@ -24,19 +24,22 @@ namespace NeoHub.Services.Handlers
         private readonly IPanelConfigurationService _configService;
         private readonly IOptionsMonitor<PanelConnectionsSettings> _connectionSettings;
         private readonly ILogger<PanelConfigurationHandler> _logger;
+        private readonly ISettingsPersistenceService? _settings;
 
         public PanelConfigurationHandler(
             IMediator mediator,
             IPanelStateService panelState,
             IPanelConfigurationService configService,
             IOptionsMonitor<PanelConnectionsSettings> connectionSettings,
-            ILogger<PanelConfigurationHandler> logger)
+            ILogger<PanelConfigurationHandler> logger,
+            ISettingsPersistenceService? settings = null)
         {
             _mediator = mediator;
             _panelState = panelState;
             _configService = configService;
             _connectionSettings = connectionSettings;
             _logger = logger;
+            _settings = settings;
         }
 
         public async Task Handle(SessionConnectedNotification notification, CancellationToken cancellationToken)
@@ -98,7 +101,13 @@ namespace NeoHub.Services.Handlers
                 // ── 2. Labels: installer config vs. explicit pull ──
                 _panelState.UpdateSession(sessionId, s => s.ConnectionPhase = ConnectionPhase.ReadingConfig);
                 var installerCode = connectionSettings?.InstallerCode;
-                if (!string.IsNullOrEmpty(installerCode))
+                if (!string.IsNullOrWhiteSpace(installerCode) &&
+                    !await DeviceInventory.CanScanAsync(session, _mediator, cancellationToken))
+                {
+                    session.Inventory = session.Inventory with { Deferred = true };
+                    _logger.LogInformation("Startup inventory deferred until all enabled partitions are confirmed disarmed");
+                }
+                else if (!string.IsNullOrWhiteSpace(installerCode))
                 {
                     _logger.LogInformation("Installer code configured, reading panel configuration sections");
                     var result = await _configService.ExecuteInConfigModeAsync(
@@ -120,6 +129,10 @@ namespace NeoHub.Services.Handlers
                         _logger.LogWarning("Installer config read failed: {Error}", result.ErrorMessage);
                     }
                 }
+
+                // A label or an idle status slot alone does not imply enrollment.
+                if (session.Inventory.Deferred && _settings != null)
+                    ZoneRoster.Restore(_settings.PersistPath, session, _logger);
 
                 // Fall back to explicit label pull if no config was read
                 cancellationToken.ThrowIfCancellationRequested();
@@ -161,6 +174,7 @@ namespace NeoHub.Services.Handlers
                             : result.Success ? null : result.ErrorMessage ?? "Keypad start rejected.";
                         session.Keypad.Finish(true, error, timeout.IsCancellationRequested);
                         if (error != null) _logger.LogWarning("Keypad startup failed: {Error}", error);
+                        else _logger.LogInformation("Virtual keypad emulator started on partition 1, keypad 1");
                     }
                     catch (Exception ex)
                     {
@@ -382,6 +396,9 @@ namespace NeoHub.Services.Handlers
             foreach (var (zoneNumber, status) in response.DecodeZones(maxZones))
             {
                 if (unused?.Contains(zoneNumber) == true) continue;
+                if (status == ModuleZoneStatus.ZoneStatusEnum.Secure &&
+                    _panelState.GetSession(sessionId) is { Inventory.Deferred: true } pending &&
+                    !pending.Zones.ContainsKey(zoneNumber)) continue;
 
                 var zone = _panelState.GetZone(sessionId, zoneNumber)
                     ?? new ZoneState { ZoneNumber = zoneNumber };

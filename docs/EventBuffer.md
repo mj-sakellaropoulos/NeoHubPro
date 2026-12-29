@@ -67,3 +67,9 @@ The empty marker `3F FF FF FF FF FF FF FF` consumes one slot and yields no event
 The alternate ProNet driver uses `94 buffer` for metadata and `92 buffer start:u16 count:u16` for records, both expecting `50` replies. Access timed out on the HS3128 before those requests could be verified. The eight-byte layout above applies to the HS3128 driver.
 
 [Event Buffer screenshot](../SCREENSHOTS.md#event-buffer) · [History reader](../NeoHub/TLink/DLSProNet/DLSProNetAPI.cs) · [Record decoding](../NeoHub/TLink/DLSProNet/DlsEvents.cs) · [Live notifications](../NeoHub/TLink/ITv2/Messages/EventBufferRange.cs)
+
+## Export
+
+Use **Export** beside live events, downloaded history, single events or range results to save the current data as JSON or UTF-8 CSV. The DLS history search applies to every page. Range exports include decoded records only. Exporting uses data already loaded in the browser session and issues no panel commands. Panel times use the panel clock. Live timestamps record receipt by NeoHubPro.
+
+CSV protects formula-like text with a leading apostrophe. Use JSON when exact text and data types matter. Event descriptions and raw fields may contain identifying information.

@@ -36,6 +36,7 @@
                        Disabled="@(inventoryBusy || health.Reading || snapshot.Reading)" OnClick="RefreshHealth">
                 @(health.Reading ? "Reading troubles…" : "Refresh health")
             </MudButton>
+            <ExportMenu FileName="devices" Rows="ExportDevices" Disabled="@(snapshot.Reading || snapshot.Devices.Length == 0)" />
             <MudText Typo="Typo.body2">
                 @(health.SummaryAt is DateTime at ? $"Last trouble summary {at:yyyy-MM-dd HH:mm:ss} UTC" : "Awaiting trouble summary")
             </MudText>
@@ -61,6 +62,10 @@
         {
             <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
             <MudText>Reading enrollment records…</MudText>
+        }
+        else if (snapshot.Deferred)
+        {
+            <MudAlert Severity="Severity.Info">Startup inventory is waiting for all enabled partitions to be disarmed and idle. The scan will run automatically.</MudAlert>
         }
         else if (snapshot.Attempt == null)
         {
@@ -172,7 +177,10 @@
                 }
             </MudTabPanel>
         </MudTabs>
-        <MudText Typo="Typo.h6">Panel trouble reports</MudText>
+        <MudStack Row AlignItems="AlignItems.Center">
+            <MudText Typo="Typo.h6">Panel trouble reports</MudText>
+            <ExportMenu FileName="trouble-reports" Rows="ExportTroubles" Disabled="@(health.Observations.Length == 0)" />
+        </MudStack>
         <MudText Typo="Typo.body2">Includes system and unmatched reports. Memory and restored entries are historical. No matched trouble does not confirm that a device is online.</MudText>
         <MudTable T="TroubleObservation" Items="@health.Observations" Dense Hover Elevation="0">
             <HeaderContent>
@@ -219,6 +227,38 @@
             : $"{(match.Section == 804 ? "PowerG" : "Corbus")} · {match.Type} {match.Slot}";
     }
 
+    private IEnumerable<object> ExportTroubles() => health.Observations.Select(row => new
+    {
+        ReceivedUtc = row.Received.ToUniversalTime(), Source = row.Live ? "Live" : "Summary",
+        Device = Target(row.Entry), DeviceClass = row.Entry.Category.Device, row.Entry.Slot,
+        Code = row.Entry.Category.Trouble, Condition = Reason(row.Entry.Category.Trouble),
+        State = StateLabel(row)
+    });
+
+    private IEnumerable<object> ExportDevices()
+    {
+        var panel = Panels.GetSession(id);
+        foreach (var d in snapshot.Devices)
+        {
+            var pg = d.PowerG;
+            var reportsForDevice = byDevice.GetValueOrDefault(d) ?? [];
+            var ambiguous = snapshot.Ambiguous(d);
+            var active = reportsForDevice.Where(r => r.Entry.Condition == TroubleCondition.Active && !health.IsUnconfirmed(r))
+                .Select(r => Reason(r.Entry.Category.Trouble)).Distinct().ToArray();
+            yield return new
+            {
+                d.Bus, d.Type, d.Slot, d.Section, d.Address, d.ZoneNumber, ZoneLabel = d.ZoneLabel(panel),
+                DeviceId = d.Id, EnrollmentHex = d.Record, PowergId = pg?.EnrollmentId,
+                LabelCode = pg?.LabelCode, Model = pg?.Model, d.IsPowerGHost,
+                IntegratedHostAddress = d.IntegratedHost?.Address, IdentityAmbiguous = ambiguous,
+                InventoryAt = snapshot.Completed, InventoryComplete = snapshot.Complete,
+                HealthAt = health.SummaryAt, HealthComplete = !health.Incomplete && snapshot.Complete && !ambiguous,
+                ActiveTroubles = ambiguous ? null : string.Join(" | ", active),
+                Reports = string.Join(" | ", reportsForDevice.Select(r => $"{Reason(r.Entry.Category.Trouble)}: {StateLabel(r)}"))
+            };
+        }
+    }
+
     private bool inventoryBusy;
 
     private async Task RefreshInventory()
@@ -245,6 +285,11 @@
             }
             try
             {
+                if (!await DeviceInventory.CanScanAsync(panel, Mediator, linked.Token))
+                {
+                    notice = "Inventory requires confirmed disarmed, idle partitions.";
+                    return;
+                }
                 var result = await Config.ExecuteInConfigModeAsync(target, code, false, async () =>
                 {
                     await DeviceInventory.ReadAsync(panel, async (request, token) =>

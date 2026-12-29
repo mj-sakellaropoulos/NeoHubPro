@@ -84,7 +84,11 @@ internal sealed class AlarmStatusMonitor(IPanelStateService panels, IMediator me
                     foreach (var (number, flags) in report.DecodeZones(panel.MaxZones))
                     {
                         var zone = panels.GetZone(panel.SessionId, number);
-                        if (zone == null) continue;
+                        if (zone == null)
+                        {
+                            if (!panel.Inventory.Deferred || !flags.HasFlag(ModuleZoneStatus.ZoneStatusEnum.Alarm)) continue;
+                            zone = new ZoneState { ZoneNumber = number };
+                        }
                         bool alarm = flags.HasFlag(ModuleZoneStatus.ZoneStatusEnum.Alarm);
                         bool memory = flags.HasFlag(ModuleZoneStatus.ZoneStatusEnum.AlarmMemory);
                         if (zone.InAlarm == alarm && zone.AlarmMemory == memory) continue;

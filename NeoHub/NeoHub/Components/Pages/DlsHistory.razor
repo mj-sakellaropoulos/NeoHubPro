@@ -69,6 +69,8 @@
             @if (download.SlotsRead > 0)
             {
                 <MudText Typo="Typo.body2">@download.Events.Count events from @download.SlotsRead slots · Newest first · Panel local time</MudText>
+                <ExportMenu FileName="event-history" Rows="@(() => ExportHistory(download))"
+                            Disabled="@(!download.Events.Any(Matches))" />
                 <MudTextField T="string" @bind-Value="search" Label="Search events, names, areas or codes"
                               Immediate="true" DebounceInterval="200" Clearable="true" Variant="Variant.Outlined"
                               Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
@@ -103,6 +105,13 @@
     private DlsDownload? result;
     private NeoEventLabels labels = new();
     private string search = "";
+
+    private IEnumerable<object> ExportHistory(DlsDownload download) =>
+        download.Events.Where(Matches).Select(e => new
+        {
+            download.Info.Buffer, e.Loop, e.Index, e.PanelTime, e.Partition,
+            Area = labels.Area(e.Partition), e.Description, e.Code, e.Raw
+        });
 
     private bool Matches(DlsEvent row)
     {

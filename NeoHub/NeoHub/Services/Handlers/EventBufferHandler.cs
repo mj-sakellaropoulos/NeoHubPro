@@ -15,6 +15,8 @@ public sealed class EventBufferHandler(IPanelStateService panels, ILogger<EventB
         var decoded = message.Decode();
         if (decoded == null) logger.LogWarning("Unexpected 0x0110 payload ({Size} bytes)", message.Data.Length);
         else logger.LogDebug("0x0110 partition {Partition} event 0x{Code:X}", decoded.Partition, decoded.Code);
+        if (decoded != null && PanelActivity.Decode(decoded, notification.ReceivedAt) is { } activity)
+            session.PublishActivity(activity);
         session.RequestAlarmCheck();
         session.EventLog.Append(new(notification.ReceivedAt, decoded, BitConverter.ToString(message.Data).Replace('-', ' ')));
         return Task.CompletedTask;

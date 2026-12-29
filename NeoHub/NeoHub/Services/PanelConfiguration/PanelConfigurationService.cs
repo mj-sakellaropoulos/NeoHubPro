@@ -73,6 +73,12 @@ public class PanelConfigurationService : IPanelConfigurationService
 
         _logger.LogInformation("Reading panel configuration sections");
 
+        // Enrollment must be live even when cached programming data is reused.
+        // Read it first so an unrelated optional section cannot prevent discovery.
+        await DeviceInventory.ReadAsync(session, send, _logger, ct);
+        ct.ThrowIfCancellationRequested();
+        if (_panelState.GetSession(sessionId) != session) return;
+
         var snapshot = Snapshot(session);
         var cache = _options.CurrentValue.CachePanelConfiguration ? snapshot : null;
         // Only initialization may reuse persisted data. Manual reads replace it.
@@ -114,7 +120,6 @@ public class PanelConfigurationService : IPanelConfigurationService
         ct.ThrowIfCancellationRequested();
         if (_panelState.GetSession(sessionId) != session) return;
         await PgmState.DiscoverAsync(session, send, _logger, ct);
-        await DeviceInventory.ReadAsync(session, send, _logger, ct);
         ct.ThrowIfCancellationRequested();
         if (_panelState.GetSession(sessionId) != session) return;
         config.LastReadAt = DateTime.UtcNow;
@@ -126,6 +131,9 @@ public class PanelConfigurationService : IPanelConfigurationService
             s.Configuration = config;
             s.ApplyZones(config);
         });
+        if (config.ZoneDefinitions.Verified && config.ZoneAssignments.Verified &&
+            _panelState.GetSession(sessionId) == session)
+            ZoneRoster.Save(_persistPath, session, _logger);
         if (session.IsInitialized && config.ZoneDefinitions.Verified)
         {
             _logger.LogInformation("Refreshed runtime zone list: {Count} configured zones", session.Zones.Count);

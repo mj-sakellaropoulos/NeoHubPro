@@ -24,6 +24,7 @@ namespace NeoHub.Services
         void OnConfigurationComplete(string sessionId);
 
         // Events
+        event Action<string, PanelActivity>? ActivityReceived;
         event Action<string>? DevicesChanged;
         event Action<string>? PgmsChanged;
         event Action<string>? VirtualZonesChanged;

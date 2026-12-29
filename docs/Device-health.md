@@ -49,3 +49,21 @@ The WebSocket full state includes a devices array on each session. A devices_upd
 A device reports active trouble, tamper, low battery and supervision loss. Incomplete scans leave unconfirmed conditions unknown. A generic keypad trouble that cannot be uniquely attributed leaves matching keypad health incomplete. Restores and trouble memory are not active faults.
 
 Hardware validation remains open for the exact serial, model, sticker ID and mutable fields within enrollment records. Capture paired inventory and physical labels for multiple devices, including one before and after moving slots. Verify that changes to device settings do not change the record. The current ID is an enrollment fingerprint, not a manufacturer serial.
+
+## Home Assistant telemetry
+
+Each session in `full_state` and each `devices_update` includes a `diagnostics` snapshot. It carries session start and initialization, enrollment and health scan times, inventory completeness and device count, confirmed active reports and the last recognized live alarm. A missing inventory or unresolved duplicate leaves the physical device count unknown. Health observations in memory, restored or stale do not count as confirmed active reports. These fields do not trigger new reads.
+
+The separate `panel_activity` WebSocket message carries `session_id` and an `activity` object for recognized live `0110` events. Fields are `partition`, `code`, `received_at`, `wireless_key_action`, `alarm_source` and `zone_number`. A snapshot can restore the last alarm without replaying an action. The server retains it for the panel connection only.
+
+| Live code (hex) | Interpretation |
+| --- | --- |
+| 215206 / 225206 | Wireless key disarm / arm |
+| 010304–010306 | Wireless key fire, medical or panic |
+| 020304–020306 | Corresponding wireless key restores |
+| 010001–010200 | Zone alarm |
+| 010301–010303 | Interactive fire, medical or panic |
+| 015179–01517D | Smoke output or auxiliary input alarm |
+| 01517F–0151DE | Keypad fire, medical or panic |
+
+These associations use the event catalog. Panel firmware and reporting configuration determine which notifications actually arrive. Verify wireless key reporting on hardware before relying on automations. There is no fob identifier in these action codes. Generic arming notifications, opening a zone, retained alarm memory and downloaded history do not produce wireless key events.

@@ -3,6 +3,7 @@
 <MudPaper Outlined="true" Class="pa-4">
     <MudStack Spacing="2">
         <MudText Typo="Typo.h6">History response · @Source → 0x4101</MudText>
+        <ExportMenu FileName="event-range" Rows="ExportRange" Disabled="@(!ExportRange().Any())" />
         @foreach (var payload in Packets)
         {
             var batch = EventRangeResponse.Decode(payload);
@@ -41,5 +42,20 @@
     [Parameter, EditorRequired] public EventRangeResponse Response { get; set; } = default!;
     [Parameter] public string Source { get; set; } = "";
     private IEnumerable<byte[]> Packets => Response.Continuations.Prepend(Response.Data);
+    private IEnumerable<object> ExportRange()
+    {
+        foreach (var packet in Packets)
+        {
+            if (EventRangeResponse.Decode(packet) is not { } batch) continue;
+            foreach (var item in batch.Records)
+                yield return new
+                {
+                    Source, batch.BufferId, batch.FirstNumber, batch.Complete, item.PanelTime, item.Tag,
+                    item.Word1, item.Word2, item.Value, item.Word3, Detail = Convert.ToHexString(item.Detail),
+                    Extension = Convert.ToHexString(item.Extension)
+                };
+        }
+    }
+
     private static string Hex(byte[] bytes) => bytes.Length == 0 ? "—" : BitConverter.ToString(bytes).Replace('-', ' ');
 }

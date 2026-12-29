@@ -131,6 +131,7 @@
         }
         <MudPaper Outlined="true" Class="pa-4">
             <MudText Typo="Typo.h6">Single events read on this page</MudText>
+            <ExportMenu FileName="single-events" Rows="ExportSingles" Disabled="@(events.Count == 0)" />
             @if (events.Count == 0)
             {
                 <MudText Typo="Typo.body2" Class="mt-2">Select an index and choose Read event to inspect a record.</MudText>
@@ -182,6 +183,13 @@
     private byte[]? infoBytes, eventBytes;
     private readonly List<(int Index, BufferedEvent Entry)> events = [];
     private readonly CancellationTokenSource lifetime = new();
+    private IEnumerable<object> ExportSingles() => events.Select(row => new
+    {
+        row.Index, row.Entry.BufferId, row.Entry.Number, row.Entry.PanelTime, row.Entry.Partition,
+        Area = eventLabels.Area(row.Entry.Partition), Description = eventLabels.Describe(row.Entry.Code),
+        Code = row.Entry.Code.ToString("X6"), Extra = Convert.ToHexString(row.Entry.Extra)
+    });
+
     private bool Ready => panel is { IsInitialized: true, ConnectionPhase: ConnectionPhase.Connected };
     private static string Hex(byte[] data) => data.Length == 0 ? "(empty)" : BitConverter.ToString(data).Replace('-', ' ');
 

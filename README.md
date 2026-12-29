@@ -7,7 +7,8 @@ NeoHubPro connects an alarm panel to a local web interface and Home Assistant. I
 ## Disclaimer, maintenance, stability and other notes
 
 - This software is not a life-safety device. As stated in the GPLv3, this software has NO WARRANTY. Use at your own risk.
-- The fork was developed by Codex 6.3 Astra Light and minimal human intervention. I simply added the features that I needed to finish my personal setup, but I will not be dedicating any time to maintaining this.
+    - Use of Virtual Zones and/or the Virtual Keypad can trigger false alarms. You assume responsibility for all consequences. Consult local laws before using. None of these functions are CP-01 compliant or have been evaluated by UL.
+- The fork was developed by Codex 6.3 Astra Light with minimal human intervention. I simply added the features that I needed to finish my personal setup, but I will not be dedicating any time to maintaining this.
     - I may considering cleaning up the changes and upstreaming the changes at a later date.
     - I will not be publishing Docker images or any ready to use binaries.
 - As of Dec. 26th 2026, most things seem to work stable on an bench-top test setup of HS3128. Your mileage may vary on other panels.

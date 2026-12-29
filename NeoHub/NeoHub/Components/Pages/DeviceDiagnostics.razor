@@ -54,6 +54,7 @@
     {
         <MudAlert Severity="Severity.Warning">@notice</MudAlert>
     }
+    <ExportMenu FileName="device-diagnostics" Rows="ExportReports" Disabled="@(Panel.Reports.Rows.Length == 0)" />
     <MudTable T="DiagnosticRow" Items="@Panel.Reports.Rows" Dense Hover Elevation="0" FixedHeader Height="390px">
         <HeaderContent><MudTh>UTC</MudTh><MudTh>Direction</MudTh><MudTh>Command</MudTh><MudTh>Details</MudTh></HeaderContent>
         <RowTemplate>
@@ -73,6 +74,11 @@
 </MudStack>
 
 @code {
+    private IEnumerable<object> ExportReports() => Panel.Reports.Rows.Select(row => new
+    {
+        ReceivedUtc = row.Time, row.Direction, Code = $"0x{row.Code:X4}", row.Text, row.Hex
+    });
+
     [Parameter, EditorRequired] public SessionState Panel { get; set; } = default!;
     private int command = 0x0842, selector, measurement, slot = 1;
     private string format = "Full";

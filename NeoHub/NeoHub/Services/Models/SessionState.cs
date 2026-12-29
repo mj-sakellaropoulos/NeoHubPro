@@ -13,6 +13,13 @@ namespace NeoHub.Services.Models
         internal bool RefreshAlarmZones;
         internal void RequestAlarmCheck() => Interlocked.Increment(ref AlarmRevision);
         public required string SessionId { get; init; }
+        internal volatile PanelActivity? LastAlarm;
+        internal event Action<PanelActivity>? Activity;
+        internal void PublishActivity(PanelActivity activity)
+        {
+            if (activity.AlarmSource != null) LastAlarm = activity;
+            Activity?.Invoke(activity);
+        }
         internal PanelEventLog EventLog { get; } = new();
         internal VirtualZoneState VirtualZones { get; } = new();
         internal DiagnosticReports Reports { get; } = new();

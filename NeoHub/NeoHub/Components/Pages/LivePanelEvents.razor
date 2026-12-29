@@ -4,6 +4,7 @@
 <MudPaper Outlined="true" Class="pa-4">
     <MudText Typo="Typo.h6">Live events · @rows.Length</MudText>
     <MudText Typo="Typo.body2">Last 250 notifications (0x0110) for this connection. Times show when NeoHubPro received each event.</MudText>
+    <ExportMenu FileName="live-events" Rows="ExportLive" Disabled="@(rows.Length == 0)" />
     @if (rows.Length == 0)
     {
         <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mt-3">Waiting for the panel to send an event.</MudText>
@@ -36,6 +37,15 @@
     [Parameter, EditorRequired] public SessionState Panel { get; set; } = default!;
     private ReceivedEvent[] rows = [];
     private bool disposed;
+    private IEnumerable<object> ExportLive() => rows.Select(row => new
+    {
+        row.Received, Partition = row.Event?.Partition,
+        Area = row.Event is { } e ? labels.Area(e.Partition) : null,
+        Description = row.Event is { } item ? labels.Describe(item.Code) : null,
+        Code = row.Event?.Code.ToString("X6"), Type = row.Event?.Type, Modifier = row.Event?.Modifier,
+        ObjectIndex = row.Event?.ObjectIndex, row.Payload
+    });
+
     private NeoEventLabels labels = new();
     protected override void OnParametersSet() => labels = NeoEventLabels.Capture(Panel);
     protected override void OnInitialized()

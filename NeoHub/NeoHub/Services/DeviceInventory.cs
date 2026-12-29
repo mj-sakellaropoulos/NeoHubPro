@@ -59,6 +59,7 @@ internal record InventorySnapshot
     public EnrolledDevice[] Devices { get; init; } = [];
     public string[] Issues { get; init; } = [];
     public bool Reading { get; init; }
+    public bool Deferred { get; init; }
     public string[] Conflicts { get; init; } = [];
     public bool Complete => Completed.HasValue && Issues.Length == 0 && !Reading;
     public bool Ambiguous(EnrolledDevice device) => Devices.Count(d => d.Id == device.Id) > 1;
@@ -81,9 +82,41 @@ internal static class DeviceInventory
         new(804, 701, 16, "Wireless keypad")
     ];
 
+    // Installer reads must wait for a positive disarmed status. The capability
+    // count includes unused partitions, which can return Invalid Partition.
+    internal static async Task<bool> CanScanAsync(SessionState panel, IMediator mediator, CancellationToken ct)
+    {
+        if (panel.IsInProgrammingMode || panel.MaxPartitions is <= 0 or > 31) return false;
+        var confirmed = false;
+        for (int number = 1; number <= panel.MaxPartitions; number++)
+        {
+            // The request selects partitions by bit. A value of 3 can return
+            // partition 1 again, so never use the ordinal as a multi-bit mask.
+            var selector = 1 << (number - 1);
+            var reply = await mediator.Send(new SessionCommand
+            {
+                SessionID = panel.SessionId,
+                MessageData = new CommandRequestMessage { Request = new ModulePartitionStatus { Partition = selector } }
+            }, ct);
+            ct.ThrowIfCancellationRequested();
+            if (!reply.Success && reply.PanelResponseCode == 0x14) continue;
+            if (!reply.Success || reply.MessageData is not ModulePartitionStatus status ||
+                (status.Partition != number && status.Partition != selector) || status.PartitionStatus.Length < 2 ||
+                AlarmStatus.Decode(status) != PartitionStatus.Disarmed ||
+                (status.Status1 & (ModulePartitionStatus.PartitionStatus1.ExitDelayInProgress |
+                    ModulePartitionStatus.PartitionStatus1.QuickExitInProgress |
+                    ModulePartitionStatus.PartitionStatus1.WalkTestMode)) != 0 ||
+                status.Status2.HasFlag(ModulePartitionStatus.PartitionStatus2.InProgrammingMode)) return false;
+            confirmed = true;
+        }
+        return confirmed && !panel.IsInProgrammingMode &&
+            !panel.Partitions.Values.Any(p => p.ExitDelayActive || p.IsArmed ||
+                p.Status is PartitionStatus.Pending or PartitionStatus.Triggered);
+    }
+
     internal static async Task ReadAsync(SessionState panel, SendSectionRead send, ILogger log, CancellationToken ct)
     {
-        var previous = panel.Inventory;
+        var previous = panel.Inventory with { Deferred = false };
         panel.Inventory = previous with { Reading = true };
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
@@ -175,11 +208,12 @@ internal sealed class DevicePoller(IPanelStateService panels, IPanelConfiguratio
         {
             var id = panel.SessionId;
             var options = settings.CurrentValue.FindBySessionId(id);
-            if (options == null || options.DevicePollMinutes <= 0) return;
-            var cutoff = DateTime.UtcNow.AddMinutes(-Math.Min(options.DevicePollMinutes, 10080));
+            if (options == null) return;
+            var periodic = options.DevicePollMinutes > 0;
+            var cutoff = DateTime.UtcNow.AddMinutes(-Math.Clamp(options.DevicePollMinutes, 0, 10080));
             bool inventoryDue = !string.IsNullOrWhiteSpace(options.InstallerCode) &&
-                !(panel.Inventory.Attempt > cutoff);
-            bool healthDue = !(panel.Health.Current.Attempt > cutoff);
+                (panel.Inventory.Deferred || (periodic && !(panel.Inventory.Attempt > cutoff)));
+            bool healthDue = periodic && !(panel.Health.Current.Attempt > cutoff);
             bool Idle() => panel.IsInitialized && panel.ConnectionPhase == ConnectionPhase.Connected
                 && !panel.IsInProgrammingMode && !panel.Inventory.Reading
                 && panel.Partitions.Values.Any(p => p.Status == PartitionStatus.Disarmed)
@@ -193,13 +227,21 @@ internal sealed class DevicePoller(IPanelStateService panels, IPanelConfiguratio
                 if (panels.GetSession(id) != panel || panel.IsInProgrammingMode) return;
                 if (healthDue) await panel.Health.ReadAsync(panel, mediator, log, lifetime.Token);
                 if (!inventoryDue || panels.GetSession(id) != panel || !Idle()) return;
+                if (!await DeviceInventory.CanScanAsync(panel, mediator, lifetime.Token) ||
+                    !Idle() || panels.GetSession(id) != panel) return;
+                var deferredStartup = panel.Inventory.Deferred && panel.Configuration == null;
+                if (deferredStartup) lifetime.CancelAfter(TimeSpan.FromMinutes(3));
                 var result = await config.ExecuteInConfigModeAsync(id, options.InstallerCode!, false, async () =>
                 {
-                    await DeviceInventory.ReadAsync(panel, async (request, token) =>
+                    async Task<SectionReadResponse?> Send(SectionRead request, CancellationToken token)
                     {
                         var reply = await mediator.Send(new SessionCommand { SessionID = id, MessageData = request }, token);
                         return reply.Success ? reply.MessageData as SectionReadResponse : null;
-                    }, log, lifetime.Token);
+                    }
+                    if (deferredStartup)
+                        await config.ReadSectionsAsync(id, Send, lifetime.Token, allowCache: true);
+                    else
+                        await DeviceInventory.ReadAsync(panel, Send, log, lifetime.Token);
                     return new SectionResult(true);
                 }, lifetime.Token);
                 if (!result.Success) Failed();
@@ -213,7 +255,7 @@ internal sealed class DevicePoller(IPanelStateService panels, IPanelConfiguratio
             log.LogWarning(ex, "Device poll failed for {Session}", panel.SessionId);
         }
 
-        void Failed() => panel.Inventory = panel.Inventory with { Attempt = DateTime.UtcNow,
+        void Failed() => panel.Inventory = panel.Inventory with { Deferred = false, Attempt = DateTime.UtcNow,
             Issues = ["Could not refresh inventory. Check installer access and panel diagnostics."] };
     }
 }

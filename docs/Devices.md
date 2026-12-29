@@ -33,7 +33,13 @@ sequenceDiagram
     end
 ```
 
-Startup reads enrollment during installer configuration even when cached labels are reused. **Refresh health** runs only the trouble queries. It works without installer access and cannot discover a newly enrolled module. System and unmatched trouble reports remain visible even without an inventory.
+With a saved installer code, startup checks partition status and reads live enrollment before optional configuration sections, even when cached labels are reused. An armed or busy panel defers that read. After disarming, NeoHubPro checks again on its 15-second background cycle, even with the polling interval set to zero. An installer rejection requires correcting access or a manual refresh. Without a saved code use **Refresh inventory**. Missing or incomplete health information remains unknown.
+
+During deferred startup the server uses the last verified zone numbers and partition assignments for that session and panel capacity. The small roster under `panel-cache` contains no labels, credentials or previous alarm states. It cannot trigger removal of Home Assistant entities. Without a roster, idle slots and label-only replies do not create placeholder zones while waiting for the first read. Live activity can add zones. Virtual keypad auto-start follows its connection setting independently of the installer read.
+
+**Export** on Devices saves both buses as JSON or CSV. Panel trouble reports and the Diagnostics tab have separate export menus. Files can include enrollment IDs, labels and diagnostic bytes. Keep these files private.
+
+**Refresh health** runs only the trouble queries. It works without installer access and cannot discover a newly enrolled module. System and unmatched trouble reports remain visible even without an inventory.
 
 **Refresh inventory** reads enrollment separately and prompts for installer access when needed. A full **Read Panel** also reconciles runtime zones after a complete [001] response. Without verified definitions, the panel can initially report every supported slot. Home Assistant retires contacts and bypass switches only for explicitly unused slots in the corresponding session.
 

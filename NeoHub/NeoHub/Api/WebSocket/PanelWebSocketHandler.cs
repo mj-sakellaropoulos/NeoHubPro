@@ -50,7 +50,13 @@ namespace NeoHub.Api.WebSocket
             _sessionMonitor.SessionsChanged += OnSessionsChanged;
             _panelState.PartitionStateChanged += OnPartitionChanged;
             _panelState.ZoneStateChanged += OnZoneChanged;
-            _panelState.DevicesChanged += id => _ = BroadcastMessageAsync(new DevicesUpdateMessage(id, DeviceChannel.Snapshot(_panelState.GetSession(id))));
+            _panelState.ActivityReceived += (id, activity) =>
+                _ = BroadcastMessageAsync(new PanelActivityMessage(id, activity));
+            _panelState.DevicesChanged += id =>
+            {
+                var panel = _panelState.GetSession(id);
+                _ = BroadcastMessageAsync(new DevicesUpdateMessage(id, DeviceChannel.Snapshot(panel), PanelDiagnostics.Snapshot(panel)));
+            };
             _panelState.PgmsChanged += id => _ = BroadcastMessageAsync(new PgmsUpdateMessage(id, Pgms(id)));
             _panelState.VirtualZonesChanged += OnVirtualZonesChanged;
             _panelState.ConfigurationComplete += OnConfigurationComplete;
@@ -220,6 +226,7 @@ namespace NeoHub.Api.WebSocket
                         SessionId = sessionId,
                         Name = sessionId,
                         UnusedZones = _panelState.GetSession(sessionId)?.UnusedZones,
+                        Diagnostics = PanelDiagnostics.Snapshot(_panelState.GetSession(sessionId)),
                         Devices = DeviceChannel.Snapshot(_panelState.GetSession(sessionId)),
                         Pgms = Pgms(sessionId),
                         VirtualZones = VirtualZones(sessionId),
