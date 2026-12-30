@@ -113,13 +113,9 @@ namespace NeoHub.Services.Handlers
             for (int i = 0; i < msg.Labels.Length; i++)
             {
                 int userIndex = msg.Start + i;
-                var label = msg.Labels[i]?.Trim();
-
-                if (session.UserList.Users.TryGetValue(userIndex, out var state))
-                {
-                    state.UserLabel = string.IsNullOrEmpty(label) ? null : label;
-                    applied++;
-                }
+                if (userIndex < 1 || userIndex > session.MaxUsers) continue;
+                session.UserList.SetLabel(userIndex, msg.Labels[i]);
+                applied++;
             }
 
             _logger.LogDebug(

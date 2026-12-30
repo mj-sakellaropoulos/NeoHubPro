@@ -32,6 +32,9 @@ public sealed record PanelDiagnostics(DateTime ConnectedAt, bool Initialized,
 public sealed record PanelActivity(uint Partition, string Code, DateTime ReceivedAt,
     string? WirelessKeyAction, string? AlarmSource, int? ZoneNumber)
 {
+    public BufferEntry? EventBuffer { get; init; }
+    public ArmDisarmEntry? ArmDisarm { get; init; }
+
     internal static PanelActivity? Decode(LivePanelEvent evt, DateTime received)
     {
         var action = evt.Code switch

@@ -4,6 +4,8 @@ NeoHubPro connects an alarm panel to a local web interface and Home Assistant. I
 
 **Hardware coverage** — Only the HS3128 has been tested with this fork. Other PowerSeries Pro models and panels supported by upstream NeoHub are likely to work, but available commands, configuration layouts and firmware behavior can differ. Some features still need hardware verification even on the HS3128.
 
+[Feature guide](FEATURES.md) · [Screenshot gallery](SCREENSHOTS.md) · [Remaining work](TODO.md)
+
 ## Disclaimer, maintenance, stability and other notes
 
 - This software is not a life-safety device. As stated in the GPLv3, this software has NO WARRANTY. Use at your own risk.
@@ -25,7 +27,7 @@ NeoHubPro connects an alarm panel to a local web interface and Home Assistant. I
 
 ## Run locally
 
-From the repository root with the .NET 8 SDK installed, run
+From the repository root with the .NET 8 build tools installed, run
 
 ```sh
 dotnet run --project NeoHub/NeoHub/NeoHub.csproj --no-launch-profile
@@ -103,6 +105,12 @@ See the [DLSProNet guide](docs/DLSProNet.md) for CLI use and troubleshooting, an
 | TLink | Reassemble fragmented 0x0622 replies used by large reads, handle short transport reads, decode zone and alarm updates, and keep keypad notifications flowing when the panel omits a separate acknowledgement on an access-code transition. |
 | Event Buffer and CLI | Retrieve history on demand with per-panel DLS settings, decode event ranges and display live ITv2 events separately. See [DLSProNet](docs/DLSProNet.md). |
 | Home Assistant API | Publish virtual slot mappings and reported output states. Correlate bypass, banner, buzzer, virtual contact and PGM commands with results. Reject stale mappings before issuing a control command. |
+
+## Live opening and closing events
+
+Under **Event Buffer > Event Reporting Configuration**, select **Read configuration**. Check **Panel event buffer** separately from **Arming and disarming**. A working partition state feed can coexist with an empty live event list.
+
+Reporting edits default to off. Set `EventReporting__AllowWrite=true` on the server to allow editing. Review the current bitmap and save only while disarmed. [Reporting controls and event correlation](docs/EventBuffer.md#reporting-configuration) explains the readback checks, per-user label lookup and Home Assistant events.
 
 ## Protocol guides
 

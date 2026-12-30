@@ -20,6 +20,24 @@ public class PanelUserListState
     /// </summary>
     public ConcurrentDictionary<int, PanelUserState> Users { get; } = new();
 
+    // A label alone is not a loaded, editable user slot.
+    private readonly ConcurrentDictionary<int, string> labels = new();
+    internal readonly ConcurrentDictionary<int, byte> PendingLabels = new();
+
+    internal void SetLabel(int number, string? value)
+    {
+        var label = value?.Trim() ?? "";
+        labels[number] = label;
+        if (Users.TryGetValue(number, out var user))
+            user.UserLabel = label.Length == 0 ? null : label;
+    }
+
+    internal string? Label(int number)
+    {
+        var name = Users.GetValueOrDefault(number)?.UserLabel?.Trim();
+        return string.IsNullOrEmpty(name) ? labels.GetValueOrDefault(number) : name;
+    }
+
     /// <summary>Wall-clock time of the last successful full read.</summary>
     public DateTime? LastReadAt { get; set; }
 

@@ -216,7 +216,11 @@ namespace NeoHub.Services
                         await RefreshSingleUserAsync(sessionId, user, innerCt);
 
                     user.LastUpdated = DateTime.UtcNow;
-                    _panelState.UpdateSession(sessionId, s => s.UserList.Users[idx] = user);
+                    _panelState.UpdateSession(sessionId, s =>
+                    {
+                        s.UserList.Users[idx] = user;
+                        if (writeLabel) s.UserList.SetLabel(idx, user.UserLabel);
+                    });
 
                     return new PanelUserWriteResult(true)
                     {
@@ -382,6 +386,7 @@ namespace NeoHub.Services
                     {
                         int userIndex = start + i;
                         var label = response.Labels[i]?.Trim();
+                        _panelState.GetSession(sessionId)?.UserList.SetLabel(userIndex, label);
                         if (!string.IsNullOrEmpty(label))
                             labels[userIndex] = label;
                     }

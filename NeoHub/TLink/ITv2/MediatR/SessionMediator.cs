@@ -58,7 +58,7 @@ namespace DSC.TLink.ITv2.MediatR
                     };
                 }
 
-                if (request.MessageData is (CommandRequestMessage or KeypadMonitorCommand or VirtualZoneWrite or KeypadBanner or KeypadBuzzer or SectionWrite or SectionRead or EventBufferInfoRequest or SingleEventRequest or EventsByNumber or EventsByTime) && result.Value is CommandError nack)
+                if (request.MessageData is (CommandRequestMessage or KeypadMonitorCommand or VirtualZoneWrite or KeypadBanner or KeypadBuzzer or SectionWrite or SectionRead or EventBufferInfoRequest or SingleEventRequest or EventsByNumber or EventsByTime or EventReportingRead or EventReportingWrite) && result.Value is CommandError nack)
                     return new SessionResponse { Success = false, ErrorMessage = $"{request.MessageData.GetType().Name} rejected ({nack.NackCode})." };
 
                 if (result.Value is CommandResponse { ResponseCode: not CommandResponseCode.Success } errorResponse)

@@ -1,0 +1,133 @@
+@using NeoHub.Services
+@using NeoHub.Services.Models
+@using DSC.TLink.ITv2.MediatR
+@using DSC.TLink.ITv2.Messages
+@inject MediatR.IMediator Mediator
+@inject IPanelStateService Panels
+@inject IConfiguration Configuration
+
+<MudPaper Outlined="true" Class="pa-4 my-3">
+    <MudText Typo="Typo.h6">Event Reporting Configuration</MudText>
+    <MudText Typo="Typo.body2">Live ITv2 notifications · @(Writable ? "Changes are applied only when you select Save." : "Read only")</MudText>
+    <MudButton Class="my-2" Variant="Variant.Filled" Color="Color.Primary" Disabled="@(Disabled || running || Dirty)" OnClick="() => Run(false)">Read configuration · 0x0761</MudButton>
+    @if (running) { <MudProgressLinear Indeterminate="true" /> }
+    @if (message != null) { <MudAlert Severity="@severity">@message</MudAlert> }
+    @if (bitmap != null)
+    {
+        <MudText Typo="Typo.caption">0x4761 · Reporting type 01 · Event type 02 · Bitmap @Convert.ToHexString(bitmap)</MudText>
+        <MudGrid Spacing="1">
+            @for (int i = 0; i < Labels.Length; i++)
+            {
+                var index = i;
+                var present = index / 8 < bitmap.Length;
+                <MudItem xs="12" sm="6" lg="4">
+                    <MudCheckBox T="bool?" TriState="false" Dense="true" Color="Color.Primary"
+                        Label="@(Labels[index] + (present ? "" : " · unavailable"))"
+                        Value="@(present ? (draft[index / 8] & (1 << (index % 8))) != 0 : (bool?)null)"
+                        ValueChanged="@(v => Edit(index, v == true))" Disabled="@(!present || !EventReportingWrite.CanEdit(index) || Disabled || running || !Writable)" />
+                </MudItem>
+            }
+        </MudGrid>
+        @if (Writable)
+        {
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mt-3" Wrap="Wrap.Wrap">
+                <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(!Dirty || Disabled || running || !Disarmed)" OnClick="() => Run(true)">Save</MudButton>
+                <MudButton Disabled="@(!Dirty || running)" OnClick="Discard">Discard changes</MudButton>
+                <MudText Typo="Typo.caption">@(Dirty ? "Unsaved changes. " : "")@(!Disarmed ? "Saving requires a disarmed panel." : "")</MudText>
+            </MudStack>
+        }
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public SessionState Panel { get; set; } = default!;
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<bool> BusyChanged { get; set; }
+    private bool Writable => Configuration.GetValue<bool>("EventReporting:AllowWrite");
+    private bool Disarmed => Panel.Partitions.Values.Any(p => p.Status == PartitionStatus.Disarmed)
+        && Panel.Partitions.Values.All(p => !p.ExitDelayActive && !p.IsArmed && p.Status is PartitionStatus.Disarmed or PartitionStatus.Unknown);
+    private byte[]? bitmap;
+    private bool running;
+    private byte[] draft = [];
+    private bool Dirty => bitmap != null && !bitmap.SequenceEqual(draft);
+    private void Discard() => draft = bitmap?.ToArray() ?? [];
+
+    private void Edit(int index, bool enabled)
+    {
+        if (running || Disabled || !Writable || !EventReportingWrite.CanEdit(index) || index / 8 >= draft.Length) return;
+        var mask = 1 << (index % 8);
+        ref byte field = ref draft[index / 8];
+        field = (byte)(enabled ? field | mask : field & ~mask);
+    }
+
+    private bool Enabled => bitmap != null && (bitmap[0] & 1) != 0;
+    private string? message;
+    private Severity severity;
+
+    private async Task<byte[]> Read()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var result = await Mediator.Send(new SessionCommand { SessionID = Panel.SessionId, MessageData = new EventReportingRead() }, timeout.Token);
+        if (!result.Success || result.MessageData is not EventReportingResponse response)
+            throw new InvalidOperationException(result.ErrorMessage ?? "Expected a 0x4761 response.");
+        return response.Decode();
+    }
+
+    private async Task Run(bool write)
+    {
+        if (running || Disabled || Panels.GetSession(Panel.SessionId) != Panel) return;
+        if (write && (!Writable || !Disarmed || bitmap == null || !Dirty)) return;
+        severity = Severity.Warning;
+        message = "Panel busy. Try again shortly.";
+        if (!Panel.ConfigLock.Wait(0)) return;
+        running = true;
+        var previous = bitmap;
+        bitmap = null;
+        message = null;
+        try
+        {
+            await BusyChanged.InvokeAsync(true);
+            var current = await Read();
+            if (write)
+            {
+                if (!current.SequenceEqual(previous!) || !Writable || !Disarmed || Panels.GetSession(Panel.SessionId) != Panel)
+                    throw new InvalidOperationException("Panel state or settings changed. Read again before applying.");
+                var request = EventReportingWrite.Create(current, draft);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                var result = await Mediator.Send(new SessionCommand { SessionID = Panel.SessionId, MessageData = request }, timeout.Token);
+                if (!result.Success) throw new InvalidOperationException(result.ErrorMessage ?? "Write unconfirmed.");
+                current = await Read();
+                if (!current.SequenceEqual(request.Data.Skip(3)))
+                    throw new InvalidOperationException("Readback differs from the requested settings. Read again to review.");
+            }
+            bitmap = current;
+            Discard();
+            severity = Severity.Info;
+            message = (write ? "Saved and verified. " : "") + $"Panel readback � Live event buffer (0x0110) is {(Enabled ? "enabled" : "disabled")}.";
+        }
+        catch (Exception ex)
+        {
+            message = (write ? "Change not verified. " : "") + (ex is OperationCanceledException ? "Request timed out." : ex.Message);
+        }
+        finally
+        {
+            Panel.ConfigLock.Release();
+            running = false;
+            await BusyChanged.InvokeAsync(false);
+        }
+    }
+
+    private static readonly string[] Labels = [
+        "Panel event buffer · 0110", "Reserved 2", "Reserved 3", "Time and date · 0220",
+        "Temperature · 0221", "Chime · 0223", "Exit delay · 0230", "Entry delay · 0231",
+        "Arming and disarming · 0232", "Arming prealert · 0233", "Access code length · 0236", "Quick exit · 0238",
+        "Partition ready · 0239", "System test · 023A", "Audible bell · 023B", "Alarm memory · 023C",
+        "Other prealert · 023D", "Partition blank · 023E", "Partition trouble · 023F", "Partition bypass · 0240",
+        "Partition busy · 0241", "General activity · 0242", "Signal strength · 0243", "Command output · 0244",
+        "Partition banner · 0245", "Partition buzzer · 0246", "Programming entry and exit · 0702", "Zone partitions · 0770",
+        "Configuration broadcast · 0771 / 0774", "Partition assignment · 0772", "Virtual zone mapping · 0773", "Zone status · 0811",
+        "Zone bypass · 0813 / 0820", "Door chime · 0819", "Trouble details · 0823", "Zone alarm · 0840",
+        "Other alarm · 0841", "Key pressed · 0F01", "Reserved 39", "Reserved 40",
+        "Firmware update · 0306", "User changes · 0250", "User partitions · 0775"
+    ];
+}

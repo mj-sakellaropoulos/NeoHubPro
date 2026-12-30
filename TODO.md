@@ -17,3 +17,7 @@
 - Exercise DLS wraparound and partial reads on additional hardware. Check reconnection after a download.
 - Run the offline suites on the publication snapshot. Validate a clean installation, upgrade with saved settings, container build and Home Assistant app packaging.
 - Expand the compatibility matrix beyond the HS3128 using redacted fixtures from other PowerSeries Pro and upstream-supported panels.
+
+## Live activity coverage
+
+Cover simultaneous partitions, overlapping opening and closing records, partial bitmaps and denied reporting writes. Verify wireless key attribution on additional live captures.

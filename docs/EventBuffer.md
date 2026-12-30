@@ -18,6 +18,61 @@ After the [ITv2 header](TLink-ITv2-Protocol.md), `0110` contains `C(partition) C
 
 The HS3128 rejected ITv2 probes `0100` (metadata), `0101` (number range), `0102` (single index) and `0106` (time range). Use the separate history reader on this model.
 
+## Reporting configuration
+
+The reporting page reads the current bitmap on demand. The application sequence is supplied by the session.
+
+| Message | Payload in wire order |
+| --- | --- |
+| `0761` read | Sequence, reporting type `01`, event type `02` |
+| `4761` response | Reporting type, event type, one-byte length, bitmap |
+| `0762` write | Sequence, reporting type, event type, one-byte length, bitmap |
+
+Setting numbers start at 1. For setting N, use byte `(N - 1) / 8` with integer division and mask `1 << ((N - 1) % 8)`. The page shows 43 positions. Settings 2, 3, 39 and 40 are reserved. Short responses leave absent settings unavailable. The writer preserves unrecognized bits and bytes.
+
+Set `EventReporting:AllowWrite` to true in server configuration or use `EventReporting__AllowWrite=true` in the environment. The default is read-only. Checkbox changes stay local until **Save**. **Discard changes** restores the last read. Saving requires a disarmed panel and a fresh bitmap that matches the original. The server verifies the complete bitmap after a successful write. If confirmation fails, read again before retrying.
+
+```mermaid
+sequenceDiagram
+    participant U as Event Buffer page
+    participant N as NeoHubPro
+    participant P as Panel
+    U->>N: Read configuration
+    N->>P: 0761
+    P-->>N: 4761 current bitmap
+    N-->>U: Supported flags and current values
+    opt Explicit Save while disarmed
+        U->>N: Edited flags
+        N->>P: 0761
+        P-->>N: 4761 fresh bitmap
+        alt Original bitmap still matches
+            N->>P: 0762 updated bitmap
+            P-->>N: Success
+            N->>P: 0761
+            P-->>N: 4761 readback
+            N-->>U: Compare all bytes and report result
+        else Configuration changed
+            N-->>U: Request a fresh read
+        end
+    end
+```
+
+## Live automation events
+
+Check **Event Reporting Configuration** with **Read configuration**. The HS3128 returns the reporting bitmap in `4761` for `0761` selectors `01 02`. Bit 0 of the first byte enables `0110`. Arming notifications (`0232`) use bit 0 of the second byte and can work independently.
+
+NeoHubPro sends one WebSocket `panel_activity` with an `event_buffer` record for every live notification. Home Assistant publishes it as `neohub_event_buffer`. Unknown codes and undecodable payloads are retained. Stored history is never replayed into automations.
+
+A second `panel_activity` carries an `arm_disarm` summary for related records received within two seconds on the same session and partition. Opposite directions and conflicting details start a new group. When a user label is missing, NeoHubPro requests just that slot without entering programming mode or downloading access codes. Blank labels, busy panels and late replies can leave the summary with a user number only. Label-only responses are cached for the session without creating editable user slots.
+
+| Observed closing code | Detail |
+| --- | --- |
+| `225209` | Interactive |
+| `0411B9` | User 1 |
+| `22520F` | Away |
+
+These produce three raw events and one `neohub_arm_disarm` event with action `arm`, source `interactive`, user number 1 and mode `away`. Correlation is heuristic. No wireless key number is inferred from a user number.
+
 ## HS3128 history download
 
 Configure the panel profile under **Connections** using the [DLSProNet setup and CLI guide](DLSProNet.md). NeoHubPro initiates TCP to the panel, normally on port 3062. Close other programming clients first. A download can briefly interrupt ITv2 and generate its own connection events.

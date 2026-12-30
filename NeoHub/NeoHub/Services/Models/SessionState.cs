@@ -20,6 +20,7 @@ namespace NeoHub.Services.Models
             if (activity.AlarmSource != null) LastAlarm = activity;
             Activity?.Invoke(activity);
         }
+        internal OpeningClosing OpenClose { get; } = new();
         internal PanelEventLog EventLog { get; } = new();
         internal VirtualZoneState VirtualZones { get; } = new();
         internal DiagnosticReports Reports { get; } = new();

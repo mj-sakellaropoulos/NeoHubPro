@@ -7,6 +7,19 @@ namespace NeoHub.Tests;
 
 public class PanelDiagnosticsTests
 {
+    [Fact]
+    public void LabelOnlyNotificationsDoNotCreateEditableUsers()
+    {
+        var list = new PanelUserListState();
+        Assert.Null(list.Label(1));
+        list.SetLabel(1, "  Example  ");
+        Assert.Equal("Example", list.Label(1));
+        Assert.Empty(list.Users);
+        Assert.Null(list.Label(2));
+        list.SetLabel(1, " ");
+        Assert.Equal("", list.Label(1));
+    }
+
     [Theory]
     [InlineData(0x215206, "disarm", false)]
     [InlineData(0x225206, "arm", false)]

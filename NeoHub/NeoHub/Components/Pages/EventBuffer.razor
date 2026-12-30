@@ -32,6 +32,7 @@
         <DlsHistory @key="selected" Integration="@selected" IntegrationBusy="@busy" BusyChanged="@(value => dlsBusy = value)" />
         @if (panel != null)
         {
+            <EventReporting @key="(panel, 1)" Panel="panel" Disabled="@(!Ready || busy || dlsBusy)" BusyChanged="@(value => busy = value)" />
             <LivePanelEvents @key="panel" Panel="panel" />
         }
         <MudExpansionPanels>
