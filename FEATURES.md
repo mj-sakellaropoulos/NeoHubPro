@@ -48,7 +48,7 @@ Read back mappings before using controls in automations. A successful command ac
 
 The **PowerG** and **Corbus** tabs separate wireless devices from wired modules. Stable identity follows enrollment data when a device moves to another slot. An integrated radio host can appear beneath its keypad. A decoded wireless enrollment ID and a manufacturing serial serve different purposes.
 
-Inventory and health are separate. A completed scan establishes enrollment. Live faults and restores update trouble, tamper, supervision and battery indications where supported. Partial scans retain confirmed faults. An empty or incomplete report cannot establish that a particular device is online. The default poll interval is 60 minutes. Zero disables periodic polls while preserving startup reads and live updates.
+Inventory and health are separate. A completed scan establishes enrollment. Live faults and restores update trouble, tamper, supervision and battery indications where supported. Partial scans retain confirmed faults. An empty or incomplete report cannot establish that a particular device is online. Health checks default to hourly. Inventory defaults to startup and manual reads because each installer scan creates integration lead-in and lead-out records. In **Connections**, set either interval to `Off` or enter a duration such as `90m`, `1 day 6 hours` or `every two weeks`. Check the preview and save. Startup reads and live updates continue when scheduling is off.
 
 Export inventory as JSON or CSV for comparisons. Remove identifiers and location labels before sharing. See [device identity](docs/Devices.md) and [health reporting](docs/Device-health.md).
 

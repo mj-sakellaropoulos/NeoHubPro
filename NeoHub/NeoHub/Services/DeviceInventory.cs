@@ -204,16 +204,25 @@ internal sealed class DevicePoller(IPanelStateService panels, IPanelConfiguratio
 
     private async Task Poll(SessionState panel, CancellationToken stop)
     {
+        var inventoryStarted = false;
         try
         {
             var id = panel.SessionId;
             var options = settings.CurrentValue.FindBySessionId(id);
             if (options == null) return;
-            var periodic = options.DevicePollMinutes > 0;
-            var cutoff = DateTime.UtcNow.AddMinutes(-Math.Clamp(options.DevicePollMinutes, 0, 10080));
+            var now = DateTime.UtcNow;
+            var schedule = (options.DeviceInventoryMinutes, options.DeviceHealthMinutes);
+            if (panel.DeviceSchedule != schedule)
+            {
+                panel.DeviceSchedule = schedule;
+                log.LogInformation("Device schedule for {Session}: periodic inventory {Inventory}, health {Health}",
+                    id, PollInterval.Format(schedule.DeviceInventoryMinutes), PollInterval.Format(schedule.DeviceHealthMinutes));
+            }
+            bool Due(int minutes, DateTime? attempt) => minutes > 0 &&
+                (!attempt.HasValue || now - attempt.Value >= TimeSpan.FromMinutes(minutes));
             bool inventoryDue = !string.IsNullOrWhiteSpace(options.InstallerCode) &&
-                (panel.Inventory.Deferred || (periodic && !(panel.Inventory.Attempt > cutoff)));
-            bool healthDue = periodic && !(panel.Health.Current.Attempt > cutoff);
+                (panel.Inventory.Deferred || Due(schedule.DeviceInventoryMinutes, panel.Inventory.Attempt));
+            bool healthDue = Due(schedule.DeviceHealthMinutes, panel.Health.Current.Attempt);
             bool Idle() => panel.IsInitialized && panel.ConnectionPhase == ConnectionPhase.Connected
                 && !panel.IsInProgrammingMode && !panel.Inventory.Reading
                 && panel.Partitions.Values.Any(p => p.Status == PartitionStatus.Disarmed)
@@ -225,10 +234,17 @@ internal sealed class DevicePoller(IPanelStateService panels, IPanelConfiguratio
                 using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop, panel.Disconnected.Token);
                 lifetime.CancelAfter(TimeSpan.FromSeconds(35));
                 if (panels.GetSession(id) != panel || panel.IsInProgrammingMode) return;
-                if (healthDue) await panel.Health.ReadAsync(panel, mediator, log, lifetime.Token);
+                if (healthDue)
+                {
+                    log.LogInformation("Scheduled health refresh for {Session}", id);
+                    await panel.Health.ReadAsync(panel, mediator, log, lifetime.Token);
+                }
                 if (!inventoryDue || panels.GetSession(id) != panel || !Idle()) return;
                 if (!await DeviceInventory.CanScanAsync(panel, mediator, lifetime.Token) ||
                     !Idle() || panels.GetSession(id) != panel) return;
+                inventoryStarted = true;
+                log.LogInformation("{Reason} inventory refresh for {Session}",
+                    panel.Inventory.Deferred ? "Deferred startup" : "Scheduled", id);
                 var deferredStartup = panel.Inventory.Deferred && panel.Configuration == null;
                 if (deferredStartup) lifetime.CancelAfter(TimeSpan.FromMinutes(3));
                 var result = await config.ExecuteInConfigModeAsync(id, options.InstallerCode!, false, async () =>
@@ -251,7 +267,7 @@ internal sealed class DevicePoller(IPanelStateService panels, IPanelConfiguratio
         catch (OperationCanceledException) when (stop.IsCancellationRequested || panel.Disconnected.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Failed();
+            if (inventoryStarted) Failed();
             log.LogWarning(ex, "Device poll failed for {Session}", panel.SessionId);
         }
 

@@ -92,11 +92,29 @@ namespace NeoHub
             builder.UseITv2(listenPort);
 
             // Configure Kestrel — web UI ports
+            var webIp = Environment.GetEnvironmentVariable("NEOHUB_WEB_IP");
+            var clients = Environment.GetEnvironmentVariable("NEOHUB_CLIENTS");
+            var restricted = webIp != null || clients != null;
+            var allowedClients = (clients ?? "")
+                .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Select(value => System.Net.IPAddress.Parse(value).MapToIPv6()).ToHashSet();
             builder.WebHost.ConfigureKestrel((context, options) =>
             {
                 var httpPort = context.Configuration.GetValue("HttpPort", 8080);
                 var httpsPort = context.Configuration.GetValue("HttpsPort", 8443);
                 var enableHttps = context.Configuration.GetValue("EnableHttps", false);
+
+                if (restricted)
+                {
+                    options.ListenLocalhost(httpPort);
+                    if (!string.IsNullOrWhiteSpace(webIp))
+                    {
+                        var address = System.Net.IPAddress.Parse(webIp);
+                        if (!System.Net.IPAddress.IsLoopback(address)) options.Listen(address, httpPort);
+                    }
+                    if (enableHttps) options.ListenLocalhost(httpsPort, listener => listener.UseHttps());
+                    return;
+                }
 
                 options.ListenAnyIP(httpPort);
 
@@ -116,6 +134,19 @@ namespace NeoHub
             // Force initialization
             app.Services.GetRequiredService<ISettingsDiscoveryService>();
 
+            if (restricted)
+            {
+                app.Use(async (ctx, next) =>
+                {
+                    var peer = ctx.Connection.RemoteIpAddress;
+                    if (peer == null || (!System.Net.IPAddress.IsLoopback(peer) && !allowedClients.Contains(peer.MapToIPv6())))
+                    {
+                        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        return;
+                    }
+                    await next();
+                });
+            }
             app.UseWebSockets();
 
             // HA ingress support: set PathBase from X-Ingress-Path header

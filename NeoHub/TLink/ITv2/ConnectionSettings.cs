@@ -136,7 +136,16 @@ public class ConnectionSettings
     [Range(0, 256)]
     public int MaxZones { get; set; }
     public bool AutoStartKeypad { get; set; } = true;
-    public int DevicePollMinutes { get; set; } = 60;
+    // Old profiles used one interval for both operations. Keep explicit opt-outs.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? DevicePollMinutes { get; set; }
+    private int? healthMinutes;
+    public int DeviceHealthMinutes
+    {
+        get => healthMinutes ?? (DevicePollMinutes is <= 0 ? 0 : 60);
+        set => healthMinutes = value;
+    }
+    public int DeviceInventoryMinutes { get; set; }
 
     /// <summary>
     /// Whether this connection has all required settings filled in.

@@ -86,7 +86,8 @@ public class ConnectionSettingsProvider : IConnectionSettingsProvider
             MasterCode = existing.MasterCode,
             MaxZones = existing.MaxZones,
             AutoStartKeypad = existing.AutoStartKeypad,
-            DevicePollMinutes = existing.DevicePollMinutes
+            DeviceInventoryMinutes = existing.DeviceInventoryMinutes,
+            DeviceHealthMinutes = existing.DeviceHealthMinutes
         };
     }
 

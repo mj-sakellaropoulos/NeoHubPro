@@ -1,0 +1,44 @@
+@using DSC.TLink.ITv2
+@using NeoHub.Services
+
+<MudItem xs="12" sm="6">
+    <MudTextField T="string" Label="Device inventory interval" @bind-Value="inventory" Immediate="true"
+                  Variant="Variant.Outlined" Margin="Margin.Dense" Error="@(!PollInterval.TryParse(inventory, out _))"
+                  ErrorText="@Error" HelperText="@Hint(inventory, true)" />
+</MudItem>
+<MudItem xs="12" sm="6">
+    <MudTextField T="string" Label="Device health interval" @bind-Value="health" Immediate="true"
+                  Variant="Variant.Outlined" Margin="Margin.Dense" Error="@(!PollInterval.TryParse(health, out _))"
+                  ErrorText="@Error" HelperText="@Hint(health, false)" />
+</MudItem>
+
+@code {
+    [Parameter, EditorRequired] public ConnectionSettings Connection { get; set; } = default!;
+    private string inventory = "", health = "";
+    private const string Error = "Use Off or a duration in whole minutes up to 365 days, e.g. 90m, 2 hours or 1 week.";
+
+    protected override void OnInitialized()
+    {
+        inventory = PollInterval.Format(Connection.DeviceInventoryMinutes);
+        health = PollInterval.Format(Connection.DeviceHealthMinutes);
+    }
+
+    private static string Hint(string input, bool scan)
+    {
+        if (!PollInterval.TryParse(input, out var minutes)) return Error;
+        if (minutes == 0) return scan
+            ? "Startup and manual reads only. Try 2 weeks to schedule installer scans."
+            : "Startup, manual reads and live reports only. Try 1 hour to schedule checks.";
+        return $"Every {PollInterval.Format(minutes)}. " + (scan
+            ? "Uses installer mode and logs a lead-in/out pair. Enter Off to disable."
+            : "No installer access required. Enter Off to disable.");
+    }
+
+    public void Apply(ConnectionSettings target)
+    {
+        if (target != Connection || !PollInterval.TryParse(inventory, out var scan) ||
+            !PollInterval.TryParse(health, out var check)) throw new InvalidOperationException(Error);
+        target.DeviceInventoryMinutes = scan;
+        target.DeviceHealthMinutes = check;
+    }
+}

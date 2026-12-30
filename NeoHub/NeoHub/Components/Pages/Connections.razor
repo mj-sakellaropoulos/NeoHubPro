@@ -174,12 +174,7 @@
                                         Start keypad emulator after initialization (P1 · K1)
                                     </MudSwitch>
                                 </MudItem>
-                                <MudItem xs="12" sm="6">
-                                    <MudNumericField T="int" Label="Device inventory and health interval (minutes)"
-                                                     @bind-Value="conn.DevicePollMinutes" Min="0" Max="10080"
-                                                     HelperText="Only inventory requires an installer code. Set 0 for startup reads and live updates only."
-                                                     Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                </MudItem>
+                                <DeviceIntervalEditor @key="conn" @ref="intervalEditor" Connection="@conn" />
                             </MudGrid>
                             <DlsConnectionEditor @key="conn.SessionId" @ref="dlsEditor" Integration="@conn.SessionId" Profile="@conn.Dls" />
                             <MudStack Row="true" Spacing="2" Class="mt-3">
@@ -264,6 +259,7 @@
     private string? expandedSettings;
     private string? expandedLogs;
     private bool saving;
+    private DeviceIntervalEditor? intervalEditor;
     private DlsConnectionEditor? dlsEditor;
     private Timer? _refreshTimer;
     private IDisposable? settingsSubscription;
@@ -374,15 +370,17 @@
 
     private async Task SaveSettingsAsync(ConnectionSettings conn)
     {
-        if (saving || dlsEditor is not { } editor || editor.Integration != conn.SessionId) return;
+        if (saving || intervalEditor is not { } intervals || dlsEditor is not { } editor || editor.Integration != conn.SessionId) return;
         saving = true;
         var previous = conn.Dls;
+        var priorIntervals = (conn.DeviceInventoryMinutes, conn.DeviceHealthMinutes);
         try
         {
             var settings = ConnectionSettings.CurrentValue;
             if (!ReferenceEquals(settings.FindBySessionId(conn.SessionId), conn))
                 throw new InvalidOperationException("Connection settings changed. Reopen the panel before saving.");
             conn.Dls = editor.Build();
+            intervals.Apply(conn);
             await PersistenceService.SaveSettingsAsync(typeof(PanelConnectionsSettings), settings);
             editor.ClearInputs();
             Snackbar.Add("Connection settings saved", Severity.Success);
@@ -390,6 +388,7 @@
         catch (Exception ex)
         {
             conn.Dls = previous;
+            (conn.DeviceInventoryMinutes, conn.DeviceHealthMinutes) = priorIntervals;
             Snackbar.Add($"Failed to save: {ex.Message}", Severity.Error);
         }
         finally

@@ -49,10 +49,12 @@ namespace DSC.TLink
 			// Configure Kestrel with ITv2 connection handler
 			builder.WebHost.ConfigureKestrel((context, options) =>
 			{
-				options.ListenAnyIP(listenPort, listenOptions =>
-				{
-					listenOptions.UseConnectionHandler<ITv2ConnectionHandler>();
-				});
+				var panelIp = System.Environment.GetEnvironmentVariable("NEOHUB_PANEL_IP");
+				if (panelIp == null)
+					options.ListenAnyIP(listenPort, listener => listener.UseConnectionHandler<ITv2ConnectionHandler>());
+				else
+					options.Listen(System.Net.IPAddress.Parse(panelIp), listenPort,
+						listener => listener.UseConnectionHandler<ITv2ConnectionHandler>());
 			});
 
 			builder.Services.AddLogging();

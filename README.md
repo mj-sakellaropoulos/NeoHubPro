@@ -94,13 +94,22 @@ Sections `[403]` and `[404]` are under [DLS Programming](https://docs.johnsoncon
 
 See the [DLSProNet guide](docs/DLSProNet.md) for CLI use and troubleshooting, and the [Event Buffer guide](docs/EventBuffer.md) for protocol details.
 
+## Optional listener restrictions
+
+By default the web and panel listeners bind on all interfaces. Set `NEOHUB_PANEL_IP` to bind the panel listener to a specific local address. The following two environment variables control web access independently of the panel listener.
+
+- Setting either `NEOHUB_WEB_IP` or `NEOHUB_CLIENTS` enables restricted mode. HTTP listens on localhost plus the optional local address in `NEOHUB_WEB_IP`. Built-in HTTPS stays on localhost in this mode.
+- `NEOHUB_CLIENTS` accepts comma-separated client IP addresses for web and WebSocket requests. Loopback remains allowed. An empty list permits only loopback. Behind a proxy the check sees the direct peer, so restrict access at the proxy too.
+
+Restart after changing these values. Keep addresses in deployment configuration. Access by IP does not authenticate individual users.
+
 ## What changed
 
 | Component | Additions and fixes |
 | --- | --- |
 | Web app | Virtual keypad with monitor and emulator modes, LCD, indicator lights, audio, press and hold, banners and buzzer. The emulator starts on partition 1, keypad 1 by default. Disable automatic start per connection. Each browser must explicitly enable keys. |
 | Panel Config | Read and verify virtual zone assignments in [560], send zone states and configure PGM types, command output partitions and attributes. On and Off operate every slot mapped to that partition and command output. Acknowledgement alone does not establish physical state. |
-| Devices | Read PowerG and Corbus enrollment during installer configuration. [Device health](docs/Device-health.md) shows current trouble reports, restores and memory. Poll every 60 minutes by default or use 0 for startup reads and live notifications only. |
+| Devices | Read PowerG and Corbus enrollment during installer configuration. [Device health](docs/Device-health.md) shows current trouble reports, restores and memory. Health checks run hourly by default. Inventory runs at startup and on demand. Set the intervals independently in Connections. |
 | Panel and user services | Handle reconnects during initialization, bound user batches, refresh virtual assignments and distinguish active alarms from alarm memory. Installer access is needed for configuration and inventory. User management uses the master code. |
 | TLink | Reassemble fragmented 0x0622 replies used by large reads, handle short transport reads, decode zone and alarm updates, and keep keypad notifications flowing when the panel omits a separate acknowledgement on an access-code transition. |
 | Event Buffer and CLI | Retrieve history on demand with per-panel DLS settings, decode event ranges and display live ITv2 events separately. See [DLSProNet](docs/DLSProNet.md). |

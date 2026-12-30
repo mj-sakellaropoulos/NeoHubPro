@@ -45,7 +45,18 @@ During deferred startup the server uses the last verified zone numbers and parti
 
 For the trouble summary (`0x0822`), a panel reply of `0x1A` means the requested list is empty. Failed reads still leave health incomplete. Matching enrollment records are flagged separately and do not invalidate unrelated devices. An integrated host is resolved before duplicate detection.
 
-Set the interval in **Connections** per panel. The default is 60 minutes. Zero disables scheduled scans while retaining startup reads, manual health refresh and live updates. The scheduler checks every 15 seconds. It waits for an initialized, idle panel with at least one disarmed partition, no exit delay and all other partitions disarmed or unknown. When both reads are due, it checks health first and rechecks eligibility before entering installer configuration.
+Set the two intervals separately in **Connections** and select **Save**.
+
+| Interval | Default | Effect |
+| --- | --- | --- |
+| Device inventory | Off | Startup and manual enrollment scans only. Scheduled scans require installer access and generate Integration Lead In and Lead Out events. |
+| Device health | 1 hour | Refresh trouble reports without entering installer mode. Live notifications continue between checks. |
+
+Use `Off`, `manual` or `0` to disable a schedule. Bare numbers mean minutes. Examples include `90m`, `1h30m`, `every two weeks` and `1.5 days`. A month means 30 days and a year means 365 days. The total must be a whole number of minutes up to 365 days. The preview shows the normalized interval. These are elapsed durations since the last attempt, not calendar appointments.
+
+The saved fields are `DeviceInventoryMinutes` and `DeviceHealthMinutes`. For profiles with only the legacy `DevicePollMinutes` setting, inventory scheduling starts off. A positive legacy value selects hourly health checks and zero keeps them disabled. Saving the connection stores the new fields.
+
+The scheduler checks every 15 seconds. It waits for an initialized, idle panel with at least one disarmed partition, no exit delay and all other partitions disarmed or unknown. When both reads are due, it checks health first and rechecks eligibility before entering installer configuration.
 
 ## Enrollment reads
 

@@ -201,13 +201,6 @@
                 </div>
             </MudTabPanel>
 
-            @* ══ PARTITIONS TAB ══ *@
-            <MudTabPanel Text="PGM" Icon="@Icons.Material.Filled.PowerSettingsNew">
-                @if (_session is not null)
-                {
-                    <PgmOutputs @key="_session" Panel="_session" InstallerCode="@(_installerCode ?? string.Empty)" />
-                }
-            </MudTabPanel>
             <MudTabPanel Text="Virtual Zones" Icon="@Icons.Material.Filled.Sensors">
                 @if (_session is not null)
                 {
@@ -215,6 +208,14 @@
                 }
             </MudTabPanel>
 
+            <MudTabPanel Text="PGM" Icon="@Icons.Material.Filled.PowerSettingsNew">
+                @if (_session is not null)
+                {
+                    <PgmOutputs @key="_session" Panel="_session" InstallerCode="@(_installerCode ?? string.Empty)" />
+                }
+            </MudTabPanel>
+
+            @* ══ PARTITIONS TAB ══ *@
             <MudTabPanel Text="Partitions" Icon="@Icons.Material.Filled.Shield">
                 <div style="overflow-x: auto;">
                     <MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="max-height: 70vh;">

@@ -24,6 +24,7 @@ namespace NeoHub.Services.Models
         internal PanelEventLog EventLog { get; } = new();
         internal VirtualZoneState VirtualZones { get; } = new();
         internal DiagnosticReports Reports { get; } = new();
+        internal (int Inventory, int Health)? DeviceSchedule;
         internal DeviceHealth Health { get; } = new();
         private volatile InventorySnapshot inventory = new();
         internal event Action? InventoryChanged;
