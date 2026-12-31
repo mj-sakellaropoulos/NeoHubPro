@@ -119,6 +119,11 @@
                             if (curBytes.AsSpan().SequenceEqual(newBytes))
                                 continue;
 
+                            if (curSection is ZoneAttributeSection { Verified: false })
+                            {
+                                failed++;
+                                continue;
+                            }
                             curSection.ImportItem(i, newBytes);
                             var writeResult = await curSection.WriteItemAsync(send, i, CancellationToken.None);
 

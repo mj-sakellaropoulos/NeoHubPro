@@ -9,6 +9,7 @@ namespace DSC.TLink.ITv2.MediatR
     /// </summary>
     public record SessionCommand : IRequest<SessionResponse>
     {
+        public bool IsPartitionDiscovery { get; init; }
         public required string SessionID { get; init; }
         public required IMessageData MessageData { get; init; }
     }

@@ -58,8 +58,16 @@ namespace DSC.TLink.ITv2.MediatR
                     };
                 }
 
+                string RequestName() => request.MessageData is SectionRead read
+                    ? $"SectionRead {string.Concat(read.SectionAddress.Select(n => $"[{n:D3}]"))} count={read.Count} index={read.Index}"
+                    : request.MessageData.GetType().Name;
+
                 if (request.MessageData is (CommandRequestMessage or KeypadMonitorCommand or VirtualZoneWrite or KeypadBanner or KeypadBuzzer or SectionWrite or SectionRead or EventBufferInfoRequest or SingleEventRequest or EventsByNumber or EventsByTime or EventReportingRead or EventReportingWrite) && result.Value is CommandError nack)
-                    return new SessionResponse { Success = false, ErrorMessage = $"{request.MessageData.GetType().Name} rejected ({nack.NackCode})." };
+                {
+                    var message = $"{RequestName()} rejected ({nack.NackCode}).";
+                    if (request.MessageData is SectionRead) _logger.LogWarning("{Rejection}", message);
+                    return new SessionResponse { Success = false, ErrorMessage = message };
+                }
 
                 if (result.Value is CommandResponse { ResponseCode: not CommandResponseCode.Success } errorResponse)
                 {
@@ -72,7 +80,7 @@ namespace DSC.TLink.ITv2.MediatR
                         return new SessionResponse { Success = false, ErrorMessage = reason };
                     }
                     var description = errorResponse.ResponseCode.Description();
-                    var detail = $"{request.MessageData.GetType().Name} rejected (0x{(byte)errorResponse.ResponseCode:X2})";
+                    var detail = $"{RequestName()} rejected (0x{(byte)errorResponse.ResponseCode:X2})";
                     if (request.MessageData is KeypadBanner)
                     {
                         if ((byte)errorResponse.ResponseCode == 1)
@@ -81,7 +89,10 @@ namespace DSC.TLink.ITv2.MediatR
                             detail += " · Check text format. Try UTF-8.";
                     }
                     else if (Enum.IsDefined(errorResponse.ResponseCode)) detail += $": {description}";
-                    if (request.MessageData is CommandRequestMessage { Request: SystemTroubleSummary } &&
+                    if (request.IsPartitionDiscovery && (byte)errorResponse.ResponseCode == 0x14 &&
+                        request.MessageData is CommandRequestMessage { Request: ModulePartitionStatus partition })
+                        _logger.LogDebug("Inactive partition selector 0x{Selector:X} during discovery: {Rejection}", partition.Partition, detail);
+                    else if (request.MessageData is CommandRequestMessage { Request: SystemTroubleSummary } &&
                         errorResponse.ResponseCode == CommandResponseCode.NoTroublesPresentForRequestedType)
                         _logger.LogDebug("No troubles reported by the system summary");
                     else

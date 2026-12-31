@@ -28,7 +28,12 @@
                 }
             </MudSelect>
 
-            @* ── Zone Attributes [002] ── *@
+            @if (!Config.ZoneAttributes.Verified)
+            {
+                <MudAlert Severity="Severity.Warning">Zone attributes [002] unavailable. Read the panel again before editing attributes.</MudAlert>
+            }
+            else
+            {
             <MudGrid Spacing="2">
                 <MudItem xs="12" sm="6">
                     <MudText Typo="Typo.subtitle2">Functional Attributes</MudText>
@@ -59,6 +64,8 @@
                     </MudStack>
                 </MudItem>
             </MudGrid>
+
+            }
 
             @* ── Event Reporting [307] ── *@
             <MudText Typo="Typo.subtitle2">Event Reporting</MudText>

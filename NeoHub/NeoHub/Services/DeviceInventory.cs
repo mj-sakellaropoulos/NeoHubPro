@@ -96,6 +96,7 @@ internal static class DeviceInventory
             var reply = await mediator.Send(new SessionCommand
             {
                 SessionID = panel.SessionId,
+                IsPartitionDiscovery = true,
                 MessageData = new CommandRequestMessage { Request = new ModulePartitionStatus { Partition = selector } }
             }, ct);
             ct.ThrowIfCancellationRequested();

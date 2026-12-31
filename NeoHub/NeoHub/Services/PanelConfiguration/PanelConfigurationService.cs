@@ -92,6 +92,9 @@ public class PanelConfigurationService : IPanelConfigurationService
             try
             {
                 await section.ReadAllAsync(cache?.Wrap(section,send) ?? send, ct);
+                if (section == config.ZoneAttributes)
+                    _logger.LogInformation("Verified [002] attributes for {Zones} zones in {Batches} batches and {Singles} individual reads",
+                        config.ZoneAttributes.MaxItems, config.ZoneAttributes.BatchReads, config.ZoneAttributes.SingleReads);
                 _logger.LogDebug("Read {Section}", section.DisplayName);
             }
             catch (Exception ex)

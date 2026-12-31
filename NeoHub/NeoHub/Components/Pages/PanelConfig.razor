@@ -168,9 +168,15 @@
                                     </td>
                                     <td>@(isNull ? "—" : FormatEnumName(def.ToString()))</td>
                                     <td>
-                                        @{
-                                            var allZero = (byte)attrs.Functional == 0 && (byte)attrs.Physical == 0 && (byte)alarmAttrs == 0;
+                                        @if (!_config.ZoneAttributes.Verified)
+                                        {
+                                            <MudTooltip Text="Zone attributes [002] unavailable">
+                                                <span>@($"??·??·{(byte)alarmAttrs:X2}")</span>
+                                            </MudTooltip>
                                         }
+                                        else
+                                        {
+                                            var allZero = (byte)attrs.Functional == 0 && (byte)attrs.Physical == 0 && (byte)alarmAttrs == 0;
                                         <MudTooltip Placement="Placement.Left" Arrow="true">
                                             <ChildContent>
                                                 <span style="font-family:monospace; font-size:0.8em; white-space:nowrap;@(allZero ? " opacity:0.3;" : "")">@($"{(byte)attrs.Functional:X2}·{(byte)attrs.Physical:X2}·{(byte)alarmAttrs:X2}")</span>
@@ -179,6 +185,7 @@
                                                 @RenderAttributeTooltip(attrs, alarmAttrs)
                                             </TooltipContent>
                                         </MudTooltip>
+                                        }
                                     </td>
                                     <td>
                                         <div style="display: flex; gap: 3px; align-items: center;">
