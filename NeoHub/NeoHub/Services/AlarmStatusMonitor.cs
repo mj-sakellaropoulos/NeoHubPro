@@ -8,7 +8,6 @@ namespace NeoHub.Services;
 public sealed class AlarmHints(IPanelStateService panels) :
     INotificationHandler<SessionNotification<AlarmMemoryChanged>>,
     INotificationHandler<SessionNotification<AlarmBellChanged>>,
-    INotificationHandler<SessionNotification<EntryDelayChanged>>,
     INotificationHandler<SessionNotification<ModulePartitionStatus>>
 {
     private Task Refresh(string id)
@@ -18,13 +17,6 @@ public sealed class AlarmHints(IPanelStateService panels) :
     }
     public Task Handle(SessionNotification<AlarmMemoryChanged> n, CancellationToken ct) => Refresh(n.SessionId);
     public Task Handle(SessionNotification<AlarmBellChanged> n, CancellationToken ct) => Refresh(n.SessionId);
-    public Task Handle(SessionNotification<EntryDelayChanged> n, CancellationToken ct)
-    {
-        var panel = panels.GetSession(n.SessionId);
-        if (panel != null && panel.Partitions.Values.Any(p => p.Status != PartitionStatus.Pending))
-            panel.RequestAlarmCheck();
-        return Task.CompletedTask;
-    }
     public Task Handle(SessionNotification<ModulePartitionStatus> n, CancellationToken ct)
     {
         if (panels.GetSession(n.SessionId) is { IsInitialized: true } panel)
@@ -117,7 +109,10 @@ internal sealed class AlarmStatusMonitor(IPanelStateService panels, IMediator me
             panels.GetPartition(panel.SessionId, (byte)report.Partition) is not { } partition) return;
         var status = AlarmStatus.Decode(report);
         bool memory = report.Status2.HasFlag(ModulePartitionStatus.PartitionStatus2.AlarmsInMemory);
-        if (status == partition.Status && memory == partition.AlarmMemory) return;
+        bool entering = report.Status1.HasFlag(ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress);
+        if (status == partition.Status && memory == partition.AlarmMemory && entering == partition.EntryDelayActive) return;
+        if (entering) partition.EntryDelayActive = true;
+        else partition.ClearEntryDelay();
         if (memory != partition.AlarmMemory || status == PartitionStatus.Triggered || partition.Status == PartitionStatus.Triggered)
             panel.RefreshAlarmZones = true;
         partition.AlarmMemory = memory;

@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NeoHub.Api.WebSocket;
 using DSC.TLink.ITv2.Messages;
 using NeoHub.Services;
+using NeoHub.Services.Handlers;
 using NeoHub.Services.Models;
 using Xunit;
 
@@ -70,6 +71,38 @@ public class WebSocketContractTests
                 keypadCommands.Add((DSC.TLink.ITv2.Messages.CommandMessageBase)args[1]!);
                 return Task.FromResult(PanelCommandResult.Ok());
             }));
+    }
+
+    [Fact]
+    public async Task EntryDelayPublishesPendingForLiveClientsAndReconnects()
+    {
+        state.UpdatePartition("A", new() { PartitionNumber = 1, Status = PartitionStatus.ArmedAway });
+        var handler = Handler();
+        using var live = new Client();
+        var listening = live.Connect(handler);
+        var entry = new EntryDelayNotificationHandler(state, NullLogger<EntryDelayNotificationHandler>.Instance);
+        await entry.Handle(new("A", new NotificationEntryDelay
+        {
+            Partition = 1, Status = NotificationEntryDelay.EntryDelayStatusEnum.NormalEntryDelay,
+            DurationInSeconds = 30
+        }, DateTime.UtcNow), default);
+        Assert.True(JsonNode.DeepEquals(live.Messages.Single(), JsonNode.Parse(
+            """{"type":"partition_update","session_id":"A","partition_number":1,"status":"pending"}""")));
+
+        using var reconnect = new Client("""{"type":"get_full_state"}""");
+        var connected = reconnect.Connect(handler);
+        var session = reconnect.Messages.Single()["sessions"]!.AsArray().Single(s => (string?)s!["session_id"] == "A");
+        Assert.Equal("pending", (string?)session!["partitions"]![0]!["status"]);
+
+        // An authoritative report can end the delay without changing the stored armed mode.
+        AlarmStatusMonitor.Apply(state, state.GetSession("A")!, new ModulePartitionStatus
+        {
+            Partition = 1, PartitionStatus = [(byte)ModulePartitionStatus.PartitionStatus1.ArmedAway, 0]
+        });
+        Assert.Equal("armed_away", (string?)live.Messages.Last()["status"]);
+        reconnect.Disconnect();
+        live.Disconnect();
+        await Task.WhenAll(connected, listening).WaitAsync(TimeSpan.FromSeconds(3));
     }
 
     [Fact]

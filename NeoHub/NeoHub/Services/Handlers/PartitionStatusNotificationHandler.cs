@@ -39,7 +39,7 @@ namespace NeoHub.Services.Handlers
             partition.IsReady = msg.Status is PartitionReadyStatusEnum.ReadyToArm 
                                             or PartitionReadyStatusEnum.ReadyToForceArm;
 
-            // Readiness alone cannot clear a confirmed alarm.
+            // Readiness alone cannot clear a confirmed alarm or entry delay.
             if (partition.Status == PartitionStatus.Triggered || partition.IsArmed || partition.Status == PartitionStatus.Pending)
                 _service.GetSession(sessionId)?.RequestAlarmCheck();
             else

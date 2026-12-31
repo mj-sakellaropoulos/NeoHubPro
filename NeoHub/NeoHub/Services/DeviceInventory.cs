@@ -104,7 +104,8 @@ internal static class DeviceInventory
             if (!reply.Success || reply.MessageData is not ModulePartitionStatus status ||
                 (status.Partition != number && status.Partition != selector) || status.PartitionStatus.Length < 2 ||
                 AlarmStatus.Decode(status) != PartitionStatus.Disarmed ||
-                (status.Status1 & (ModulePartitionStatus.PartitionStatus1.ExitDelayInProgress |
+                (status.Status1 & (ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress |
+                    ModulePartitionStatus.PartitionStatus1.ExitDelayInProgress |
                     ModulePartitionStatus.PartitionStatus1.QuickExitInProgress |
                     ModulePartitionStatus.PartitionStatus1.WalkTestMode)) != 0 ||
                 status.Status2.HasFlag(ModulePartitionStatus.PartitionStatus2.InProgrammingMode)) return false;

@@ -9,6 +9,3 @@ public record AlarmMemoryChanged : IMessageData { public byte[] Data { get; init
 
 [ITv2Command(ITv2Command.Notification_Partition_Audible_Bell)]
 public record AlarmBellChanged : IMessageData { public byte[] Data { get; init; } = []; }
-
-[ITv2Command(ITv2Command.Notification_Entry_Delay)]
-public record EntryDelayChanged : IMessageData { public byte[] Data { get; init; } = []; }

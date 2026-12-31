@@ -14,10 +14,6 @@ internal static class AlarmStatus
         {
             return PartitionStatus.Triggered;
         }
-        else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress))
-        {
-            return PartitionStatus.Pending;
-        }
         else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.StayArmed))
         {
             return PartitionStatus.ArmedHome;
