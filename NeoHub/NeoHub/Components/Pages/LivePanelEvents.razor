@@ -11,11 +11,15 @@
     }
     else
     {
-        <div style="overflow-x:auto">
+        @if (rows.Length > PageSize)
+        {
+            <MudPagination Count="@((rows.Length + PageSize - 1) / PageSize)" @bind-Selected="page" Color="Color.Primary" />
+        }
+        <div style="overflow-x:auto" @key="page">
             <MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Elevation="0" Style="max-height:40vh">
                 <thead><tr><th>Received</th><th>Area</th><th>Event</th><th>Type</th><th>Event code</th><th>Modifier</th><th>Object index</th><th>Payload</th></tr></thead>
                 <tbody>
-                @foreach (var row in rows)
+                @foreach (var row in rows.Skip((page - 1) * PageSize).Take(PageSize))
                 {
                     <tr>
                         <td>@row.Received.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</td>
@@ -35,6 +39,8 @@
 
 @code {
     [Parameter, EditorRequired] public SessionState Panel { get; set; } = default!;
+    private const int PageSize = 25;
+    private int page = 1;
     private ReceivedEvent[] rows = [];
     private bool disposed;
     private IEnumerable<object> ExportLive() => rows.Select(row => new

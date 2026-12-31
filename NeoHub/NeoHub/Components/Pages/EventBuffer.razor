@@ -36,7 +36,9 @@
             <LivePanelEvents @key="panel" Panel="panel" />
         }
         <MudExpansionPanels>
-        <MudExpansionPanel Text="ITv2 history commands">
+        <MudExpansionPanel Text="ITv2 history commands" @bind-Expanded="showHistory">
+        @if (showHistory)
+        {
         <MudStack Spacing="3">
         @if (!Ready)
         {
@@ -158,6 +160,7 @@
             }
         </MudPaper>
         </MudStack>
+        }
         </MudExpansionPanel>
         </MudExpansionPanels>
     </MudStack>
@@ -178,7 +181,7 @@
     private EventRangeResponse? range;
     private string rangeSource = "";
     private int bufferId, index, requestedBuffer, requestedIndex;
-    private bool busy, disposed;
+    private bool busy, disposed, showHistory;
     private string? notice;
     private BufferSummary? summary;
     private byte[]? infoBytes, eventBytes;
@@ -202,7 +205,11 @@
         Sync();
     }
 
-    private void Changed(object? sender, SessionStateChangedEventArgs args) => Refresh();
+    private void Changed(object? sender, SessionStateChangedEventArgs args)
+    {
+        if (args.SessionId == selected || string.IsNullOrEmpty(selected)) Refresh();
+    }
+
     private void Refresh() => _ = InvokeAsync(() =>
     {
         if (disposed) return;

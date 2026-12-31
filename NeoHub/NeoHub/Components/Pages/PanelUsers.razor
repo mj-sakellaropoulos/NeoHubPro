@@ -161,7 +161,23 @@
 
         @if (_session?.UserList.Users.Any() == true)
         {
-            <div style="overflow-x: auto;">
+            var groups = GetUserGroups();
+            var total = groups.Sum(group => group.Users.Count);
+            var pages = Math.Max(1, (total + PageSize - 1) / PageSize);
+            var current = Math.Min(userPage, pages);
+            var offset = (current - 1) * PageSize;
+            var remaining = PageSize;
+            <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Class="mb-2">
+                <MudTextField T="string" Label="Find user by name or slot" Immediate="true" DebounceInterval="200"
+                              Value="@search" ValueChanged="@(text => { search = text?.Trim() ?? string.Empty; userPage = 1; })"
+                              Clearable="true" Margin="Margin.Dense" Variant="Variant.Outlined" />
+                <MudText Typo="Typo.body2">@total matching slots</MudText>
+                @if (pages > 1)
+                {
+                    <MudPagination Count="@pages" Selected="@current" SelectedChanged="@(page => userPage = page)" Color="Color.Primary" />
+                }
+            </MudStack>
+            <div style="overflow-x: auto;" @key="(current, search)">
                 <MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="max-height: 70vh;">
                     <thead>
                         <tr>
@@ -178,9 +194,17 @@
                         @{
                             int maxPartitions = _session?.MaxPartitions ?? 2;
                         }
-                        @foreach (var group in GetUserGroups())
+                        @foreach (var group in groups)
                         {
-                            if (group.Users.Count == 0) continue;
+                            if (remaining == 0) break;
+                            if (offset >= group.Users.Count)
+                            {
+                                offset -= group.Users.Count;
+                                continue;
+                            }
+                            var visible = group.Users.Skip(offset).Take(remaining);
+                            remaining -= Math.Min(remaining, group.Users.Count - offset);
+                            offset = 0;
 
                             <tr class="user-group-header">
                                 <td colspan="7" style="background-color: var(--mud-palette-background-grey); font-weight: 600; padding: 6px 12px;">
@@ -188,7 +212,7 @@
                                     <span style="margin-left: 8px; opacity: 0.6; font-weight: normal;">(@group.Users.Count)</span>
                                 </td>
                             </tr>
-                            foreach (var item in group.Users)
+                            foreach (var item in visible)
                             {
                                 <tr style="@(item.IsActive ? "" : "opacity: 0.5;") cursor: pointer;" @onclick="() => EditUserAsync(item)">
                                     <td><strong>@item.UserIndex</strong></td>
@@ -255,6 +279,9 @@
     private bool _disposed;
     private bool _renderDirty;
     private Timer? _renderTimer;
+    private const int PageSize = 50;
+    private int userPage = 1;
+    private string search = "";
 
     /// <summary>
     /// True once an auto-read has been attempted in this page session. Prevents the auto-read
@@ -518,7 +545,10 @@
     {
         if (_session == null) return [];
 
-        var all = _session.UserList.Users.Values.OrderBy(u => u.UserIndex).ToList();
+        var all = _session.UserList.Users.Values
+            .Where(u => string.IsNullOrEmpty(search) || u.UserIndex.ToString().Contains(search)
+                || u.DisplayLabel.Contains(search, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(u => u.UserIndex).ToList();
 
         return new List<UserGroup>
         {

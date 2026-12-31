@@ -7,7 +7,7 @@
 @inject IOptionsMonitor<DiagnosticsSettings> SettingsMonitor
 @inject ISettingsPersistenceService SettingsPersistence
 @inject IJSRuntime JS
-@implements IDisposable
+@implements IAsyncDisposable
 
 <PageTitle>Diagnostics</PageTitle>
 
@@ -31,7 +31,7 @@
             </MudSelect>
 
             <MudSwitch T="bool"
-                       @bind-Value="autoScroll" 
+                       Value="@autoScroll" ValueChanged="SetAutoScroll"
                        Label="Auto-scroll" 
                        Color="Color.Primary" />
 
@@ -57,7 +57,9 @@
 
     @* ── Category Overrides (expandable) ── *@
     <MudExpansionPanels Class="mb-4">
-        <MudExpansionPanel Text="Category Filters" MaxHeight="400">
+        <MudExpansionPanel Text="Category Filters" MaxHeight="400" @bind-Expanded="showCategories">
+            @if (showCategories)
+            {
             <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-2">
                 Override log levels per category. Categories appear as they are discovered from log output.
             </MudText>
@@ -99,16 +101,19 @@
                     </MudTd>
                 </RowTemplate>
             </MudTable>
+            }
         </MudExpansionPanel>
     </MudExpansionPanels>
 
     @* ── Log Table ── *@
-    <MudPaper Class="pa-4" Style="height: 60vh; overflow-y: auto;" id="log-container">
-        <MudTable Items="@allLogs" 
+    <MudPaper Class="pa-4">
+        <div @ref="logHost">
+        <MudTable T="DiagnosticsLogEntry" Items="@allLogs"
+                  Virtualize="true" ItemSize="42" OverscanCount="10"
                   Dense="true" 
                   Hover="true" 
                   FixedHeader="true"
-                  Height="100%">
+                  Height="60vh">
             <HeaderContent>
                 <MudTh Style="width: 180px;">Timestamp</MudTh>
                 <MudTh Style="width: 100px;">Level</MudTh>
@@ -140,10 +145,16 @@
                 </MudTd>
             </RowTemplate>
         </MudTable>
+        </div>
     </MudPaper>
 
     <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-2">
-        Showing @allLogs.Count log entries (buffer max: @settings.MaxLogEntries)
+        @allLogs.Count log entries (buffer max: @settings.MaxLogEntries)
+        @if (paused || !autoScroll)
+        {
+            <span> · @(autoScroll ? "Scroll to the bottom to resume live updates." : "Live updates paused.")</span>
+            <MudButton Size="Size.Small" Color="Color.Primary" OnClick="Resume">Latest</MudButton>
+        }
     </MudText>
 </MudContainer>
 
@@ -152,59 +163,79 @@
 
     private DiagnosticsSettings settings = new();
     private bool autoScroll = true;
-    private List<DiagnosticsLogEntry> allLogs = new();
+    private bool paused;
+    private bool showCategories;
+    private IReadOnlyList<DiagnosticsLogEntry> allLogs = [];
+    private ElementReference logHost;
+    private DotNetObjectReference<Diagnostics>? self;
+    private IJSObjectReference? scroller;
+
+    private async Task SetAutoScroll(bool enabled)
+    {
+        autoScroll = enabled;
+        if (enabled) await Resume();
+        else if (scroller != null) await scroller.InvokeVoidAsync("disable");
+    }
+
+    private async Task Resume()
+    {
+        autoScroll = true;
+        paused = false;
+        allLogs = LogService.GetLogs();
+        if (scroller != null) await scroller.InvokeVoidAsync("resume");
+    }
+
+    [JSInvokable]
+    public Task SetReadingHistory(bool reading) => InvokeAsync(() =>
+    {
+        if (_cts.IsCancellationRequested || !autoScroll || reading == paused) return;
+        paused = reading;
+        if (!reading) allLogs = LogService.GetLogs();
+        StateHasChanged();
+    });
+
     private List<CategoryRow> categoryRows = new();
 
     private CancellationTokenSource _cts = new();
     private Timer? _renderTimer;
-    private bool _renderScheduled;
+    private int _logDirty;
 
     protected override void OnInitialized()
     {
         settings = CloneSettings(SettingsMonitor.CurrentValue);
-        allLogs = LogService.GetLogs().ToList();
-        RefreshCategoryRows();
         LogService.LogReceived += OnLogReceived;
-        _renderTimer = new Timer(OnRenderTimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
+        allLogs = LogService.GetLogs();
+        RefreshCategoryRows();
+        _renderTimer = new Timer(OnRenderTimerElapsed, null, 200, 200);
     }
 
-    protected override Task OnAfterRenderAsync(bool firstRender)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_cts.IsCancellationRequested) return Task.CompletedTask;
-
-        // Fire-and-forget: awaiting JS interop here releases the sync context,
-        // which allows queued InvokeAsync callbacks (from OnLogReceived) to run
-        // and call StateHasChanged() mid-render — causing a re-entrant render
-        // that crashes the diff builder with NullReferenceException.
-        if (autoScroll)
-            _ = JS.InvokeVoidAsync("scrollToBottom", "log-container");
-        return Task.CompletedTask;
-    }
-
-    private void OnLogReceived(DiagnosticsLogEntry entry)
-    {
-        _ = SafeInvokeAsync(() =>
+        if (!firstRender) return;
+        try
         {
-            allLogs.Add(entry);
-
-            if (!categoryRows.Any(r => r.FullName == entry.Category))
-                RefreshCategoryRows();
-
-            if (!_renderScheduled)
-            {
-                _renderScheduled = true;
-                _renderTimer?.Change(200, Timeout.Infinite);
-            }
-
-            return Task.CompletedTask;
-        });
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./log-scroll.js");
+            if (_cts.IsCancellationRequested) return;
+            self = DotNetObjectReference.Create(this);
+            scroller = await module.InvokeAsync<IJSObjectReference>("attach", logHost, self, autoScroll);
+            if (_cts.IsCancellationRequested) await DetachAsync();
+        }
+        catch (JSDisconnectedException) { }
     }
+
+    // Never enqueue a renderer callback for each message in a burst.
+    private void OnLogReceived(DiagnosticsLogEntry _) => Interlocked.Exchange(ref _logDirty, 1);
 
     private void OnRenderTimerElapsed(object? state)
     {
+        if (Interlocked.Exchange(ref _logDirty, 0) == 0) return;
         _ = SafeInvokeAsync(() =>
         {
-            _renderScheduled = false;
+            // Keep the snapshot stable as older entries roll out of the service buffer.
+            if (!paused && autoScroll) allLogs = LogService.GetLogs();
+            if (categoryRows.Count != LogService.GetDiscoveredCategories().Count)
+                RefreshCategoryRows();
+            else if (paused || !autoScroll) return Task.CompletedTask;
             StateHasChanged();
             return Task.CompletedTask;
         });
@@ -296,10 +327,12 @@
 
     #region Actions
 
-    private void ClearLogs()
+    private async Task ClearLogs()
     {
         LogService.Clear();
-        allLogs.Clear();
+        allLogs = [];
+        paused = false;
+        if (autoScroll && scroller != null) await scroller.InvokeVoidAsync("resume");
     }
 
     private async Task DownloadLogs()
@@ -309,7 +342,7 @@
         sb.AppendLine(new string('=', 80));
         sb.AppendLine();
 
-        foreach (var entry in allLogs)
+        foreach (var entry in LogService.GetLogs())
         {
             sb.AppendLine($"[{entry.Timestamp.ToLocalTime():yyyy-MM-dd HH:mm:ss.fff}] [{entry.LogLevel}] {entry.Category}");
             sb.AppendLine($"  {entry.Message}");
@@ -352,10 +385,26 @@
         return parts.Length > 0 ? parts[^1] : category;
     }
 
-    public void Dispose()
+    private async Task DetachAsync()
+    {
+        var current = scroller;
+        scroller = null;
+        if (current == null) return;
+        try
+        {
+            await current.InvokeVoidAsync("dispose");
+            await current.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    public async ValueTask DisposeAsync()
     {
         LogService.LogReceived -= OnLogReceived;
+        _cts.Cancel();
         _renderTimer?.Dispose();
+        self?.Dispose();
+        await DetachAsync();
         _cts.Dispose();
     }
 
